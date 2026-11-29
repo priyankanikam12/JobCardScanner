@@ -27,7 +27,7 @@ namespace JobCardScanner.Api.Controllers;
 /// DEFINITIONS - INTERPRETATIONS, not something you spelled out, so please check them. Each job card
 /// falls into exactly ONE bucket (so Open + In Progress + Ready + Invoiced + Other = Created), decided
 /// in JobCardStageBuckets.Classify below (change it there, it is the only place):
-///   - Invoiced           = current workflow stage is "invoice_generated" (the stage that also closes the job card).
+///   - Invoiced           = current stage "invoice_generated" OR a Billed Repair Bill exists OR Status Closed (2026-11-29; so Invoiced >= Closed).
 ///   - Ready for Delivery = current stage is "ready_for_delivery" (the same stage key the dashboard's "Vehicles Ready" tile counts).
 ///   - In Progress        = Status InProgress (set when a technician starts the work-log timer).
 ///   - Open               = Status Open (created, work not started yet).
@@ -67,11 +67,13 @@ public class DealerStageReportController : ControllerBase
         public const string Invoiced = "Invoiced";
         public const string Other = "Other";
 
-        public static string Classify(JobCardStatus status, string? stageKey)
+        // 2026-11-29 ("Invoiced shows 10 but Closed is 133"): a job card is closed only after its invoice, but its CURRENT stage moves on from "invoice_generated", so counting
+        // the current stage alone showed only the few cards still sitting at that stage. Invoiced now = current stage is invoice_generated OR the job card has a Billed (Save as
+        // Invoice) Repair Bill OR it is Closed. Hence Invoiced >= Closed, and a closed job card is never lost into "Other".
+        public static string Classify(JobCardStatus status, string? stageKey, bool billed = false)
         {
             if (status == JobCardStatus.Cancelled) return Other;
-            if (stageKey == "invoice_generated") return Invoiced;
-            if (status == JobCardStatus.Closed) return Other;          // closed another way, never invoiced here
+            if (stageKey == "invoice_generated" || billed || status == JobCardStatus.Closed) return Invoiced;
             if (stageKey == "ready_for_delivery") return ReadyForDelivery;
             if (status == JobCardStatus.InProgress) return InProgress;
             if (status == JobCardStatus.Open) return Open;
@@ -148,14 +150,19 @@ public class DealerStageReportController : ControllerBase
 
         var byClosed = IsClosedBasis(dateBasis);
         var jobs = await ApplyDates(_db.JobCards.AsNoTracking().Where(j => dealerIdList.Contains(j.DealerId)), dateFrom, dateTo, byClosed)
-            .Select(j => new { j.DealerId, j.Status, StageKey = j.CurrentStage != null ? j.CurrentStage.StageKey : null })
+            .Select(j => new
+            {
+                j.DealerId, j.Status,
+                StageKey = j.CurrentStage != null ? j.CurrentStage.StageKey : null,
+                Billed = _db.RepairBillDocs.Any(r => !r.IsDeleted && r.JobCardId == j.Id && r.Status == RepairBillDocStatus.Billed),
+            })
             .ToListAsync();
 
         var perDealer = dealers.ToDictionary(d => d.Id, _ => new Counter());
         var total = new Counter();
         foreach (var j in jobs)
         {
-            var bucket = JobCardStageBuckets.Classify(j.Status, j.StageKey);
+            var bucket = JobCardStageBuckets.Classify(j.Status, j.StageKey, j.Billed);
             perDealer[j.DealerId].Add(j.Status, bucket);
             total.Add(j.Status, bucket);
         }
@@ -235,6 +242,7 @@ public class DealerStageReportController : ControllerBase
                 j.Status,
                 StageKey = j.CurrentStage != null ? j.CurrentStage.StageKey : null,
                 StageLabel = j.CurrentStage != null ? j.CurrentStage.Label : null,
+                Billed = _db.RepairBillDocs.Any(r => !r.IsDeleted && r.JobCardId == j.Id && r.Status == RepairBillDocStatus.Billed),
                 CreatedById = (Guid?)j.CreatedById,
                 RegNo = j.Vehicle != null ? j.Vehicle.RegNo : null,
                 ChassisNo = j.Vehicle != null ? j.Vehicle.Vin : null,   // 2026-10-07: Chassis No column in the job card list / Excel / PDF
@@ -248,7 +256,7 @@ public class DealerStageReportController : ControllerBase
         var unknown = new Counter();
         foreach (var j in jobs)
         {
-            var bucket = JobCardStageBuckets.Classify(j.Status, j.StageKey);
+            var bucket = JobCardStageBuckets.Classify(j.Status, j.StageKey, j.Billed);
             if (j.CreatedById is Guid uid && userById.ContainsKey(uid))
             {
                 if (!perUser.TryGetValue(uid, out var c)) perUser[uid] = c = new Counter();
@@ -311,7 +319,7 @@ public class DealerStageReportController : ControllerBase
                 role = u.Role.ToString();
             }
             return new JobRow(j.Id, j.JobCardNumber, j.CreatedAt, j.Status.ToString(), j.StageLabel,
-                JobCardStageBuckets.Classify(j.Status, j.StageKey), j.ClosedAt, j.CreatedById, createdBy, role, j.RegNo, j.ChassisNo, j.CustomerName,
+                JobCardStageBuckets.Classify(j.Status, j.StageKey, j.Billed), j.ClosedAt, j.CreatedById, createdBy, role, j.RegNo, j.ChassisNo, j.CustomerName,
                 ShowLocation(null, j.LocName, j.LocCode, locNames));
         }).ToList();
 

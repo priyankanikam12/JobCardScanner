@@ -269,7 +269,8 @@ function PrintMenu({ jc, setMsg }: { jc: JobCardDetail; setMsg: (m: string | nul
     win.document.write(html)
     win.document.close()
     win.focus()
-    win.onload = () => win.print()
+    // 2026-11-29 ("invoice download not working"): onload set AFTER document.close() can miss the load event, so the print dialog never opened. Print from the opener after a short delay instead.
+    window.setTimeout(() => { try { win.focus(); win.print() } catch { /* window was closed */ } }, 600)
   }
 
   /** This job card's Billed ("saved as Invoice") Repair Bill, if any. */

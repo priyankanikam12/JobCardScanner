@@ -204,10 +204,12 @@ export function RepairBillListPage() {
       win.document.write(buildRepairBillTaxInvoicePrintHtml(bill, ctx))
       win.document.close()
       win.focus()
-      win.onload = () => win.print()
+      // 2026-11-29 ("invoice download not working"): onload set AFTER document.close() can miss the load event, so the print dialog never opened. Print from the opener after a short delay instead.
+    window.setTimeout(() => { try { win.focus(); win.print() } catch { /* window was closed */ } }, 600)
     } catch (err: unknown) {
       win.close()
-      alert((err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Could not load this invoice for printing.')
+      const er = err as { response?: { status?: number; data?: { message?: string } }; message?: string }
+      alert(er?.response?.data?.message ?? `Could not load this invoice for printing${er?.response?.status ? ` (HTTP ${er.response.status})` : ''}${er?.message ? ` - ${er.message}` : ''}.`)
     } finally {
       setPrintingId(null)
     }

@@ -1,5 +1,5 @@
 // web\src\pages\staff\LabourMasterPage.tsx
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { staffApi } from '../../api/client'
 import type { LabourMasterImportResult, LabourMasterPartwise, LabourMasterWithoutPartwise } from '../../types'
 import { ReportDownloadButtons } from '../../components/ReportDownloadButtons'
@@ -59,7 +59,56 @@ export function LabourMasterPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [rateType])
 
-  const rows = rateType === 'withoutPartwise' ? woRows : pwRows
+  // 2026-11-29 ("in labour master page add sorting and filter"): click a column header to sort (click again to reverse); the Category / Model / Tier / Status boxes filter the
+  // rows already loaded (client side, instant). Pagination, Excel and PDF all follow the filtered + sorted list.
+  const [sortKey, setSortKey] = useState('')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  const [fCategory, setFCategory] = useState('')
+  const [fModel, setFModel] = useState('')
+  const [fTier, setFTier] = useState('')
+  const [fStatus, setFStatus] = useState('')
+
+  const allRows = (rateType === 'withoutPartwise' ? woRows : pwRows) as Array<LabourMasterWithoutPartwise | LabourMasterPartwise>
+  const distinct = (pick: (r: LabourMasterWithoutPartwise | LabourMasterPartwise) => string | number | null | undefined) =>
+    Array.from(new Set(allRows.map((r) => pick(r)).filter((v) => v !== null && v !== undefined && String(v).trim() !== '').map((v) => String(v)))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  const categoryOptions = distinct((r) => r.category)
+  const modelOptions = distinct((r) => r.model)
+  const tierOptions = distinct((r) => r.tier)
+
+  const rows = useMemo(() => {
+    let list = allRows.filter((r) =>
+      (!fCategory || String(r.category ?? '') === fCategory) &&
+      (!fModel || String(r.model ?? '') === fModel) &&
+      (!fTier || String(r.tier ?? '') === fTier) &&
+      (!fStatus || (fStatus === 'active' ? r.isActive : !r.isActive)))
+    if (sortKey) {
+      const dir = sortDir === 'asc' ? 1 : -1
+      list = [...list].sort((a, b) => {
+        const av = (a as unknown as Record<string, unknown>)[sortKey]
+        const bv = (b as unknown as Record<string, unknown>)[sortKey]
+        if (av == null && bv == null) return 0
+        if (av == null) return 1          // blanks always last
+        if (bv == null) return -1
+        if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir
+        if (typeof av === 'boolean' && typeof bv === 'boolean') return (Number(av) - Number(bv)) * dir
+        return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir
+      })
+    }
+    return list
+  }, [allRows, fCategory, fModel, fTier, fStatus, sortKey, sortDir])
+  const woShown = rows as LabourMasterWithoutPartwise[]
+  const pwShown = rows as LabourMasterPartwise[]
+  const hasFilter = !!(fCategory || fModel || fTier || fStatus || sortKey)
+  const clearFilters = () => { setFCategory(''); setFModel(''); setFTier(''); setFStatus(''); setSortKey(''); setSortDir('asc') }
+  const sortBy = (key: string) => {
+    if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+    else { setSortKey(key); setSortDir('asc') }
+  }
+  const Th = ({ k, children, className }: { k: string; children: ReactNode; className?: string }) => (
+    <th className={className} onClick={() => sortBy(k)} style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }} title="Click to sort">
+      {children} <span style={{ opacity: sortKey === k ? 1 : 0.35 }}>{sortKey === k ? (sortDir === 'asc' ? '▲' : '▼') : '⇅'}</span>
+    </th>
+  )
   const { page, setPage, pageSize, setPageSize, pageCount, pageRows, total } = usePagination(rows)
 
   const handleImport = (file: File) => {
@@ -276,13 +325,13 @@ export function LabourMasterPage() {
           disabled={rows.length === 0}
           onExcel={() =>
             rateType === 'withoutPartwise'
-              ? exportReportToExcel('Labour_Master_Without_Partwise', woColumns, woRows)
-              : exportReportToExcel('Labour_Master_Partwise', pwColumns, pwRows)
+              ? exportReportToExcel('Labour_Master_Without_Partwise', woColumns, woShown)
+              : exportReportToExcel('Labour_Master_Partwise', pwColumns, pwShown)
           }
           onPdf={() =>
             rateType === 'withoutPartwise'
-              ? exportReportToPdf('Labour Master - Without Partwise', 'Labour_Master_Without_Partwise', woColumns, woRows)
-              : exportReportToPdf('Labour Master - Partwise', 'Labour_Master_Partwise', pwColumns, pwRows)
+              ? exportReportToPdf('Labour Master - Without Partwise', 'Labour_Master_Without_Partwise', woColumns, woShown)
+              : exportReportToPdf('Labour Master - Partwise', 'Labour_Master_Partwise', pwColumns, pwShown)
           }
         />
         <input
@@ -294,6 +343,25 @@ export function LabourMasterPage() {
           style={{ maxWidth: 260 }}
         />
         <button type="button" className="btn btn-sm" onClick={load} disabled={loading}>{loading ? 'Loading…' : '↻ Search'}</button>
+        <select value={fCategory} onChange={(e) => setFCategory(e.target.value)} style={{ maxWidth: 150 }} title="Filter by Category">
+          <option value="">All categories</option>
+          {categoryOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+        </select>
+        <select value={fModel} onChange={(e) => setFModel(e.target.value)} style={{ maxWidth: 170 }} title="Filter by Model">
+          <option value="">All models</option>
+          {modelOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+        </select>
+        <select value={fTier} onChange={(e) => setFTier(e.target.value)} style={{ maxWidth: 110 }} title="Filter by Tier">
+          <option value="">All tiers</option>
+          {tierOptions.map((v) => <option key={v} value={v}>Tier {v}</option>)}
+        </select>
+        <select value={fStatus} onChange={(e) => setFStatus(e.target.value)} style={{ maxWidth: 120 }} title="Filter by Status">
+          <option value="">All status</option>
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </select>
+        {hasFilter && <button type="button" className="btn btn-sm" onClick={clearFilters}>Clear filters</button>}
+        <span className="muted" style={{ fontSize: 12 }}>{rows.length} of {allRows.length} rows</span>
       </div>
       {error && <p className="error-text">{error}</p>}
 
@@ -302,13 +370,13 @@ export function LabourMasterPage() {
           <thead>
             {rateType === 'withoutPartwise' ? (
               <tr>
-                <th>Labour Code</th><th>Job Description</th><th>Model</th><th className="text-end">Rate</th>
-                <th>IGST</th><th>CGST</th><th>SGST</th><th>Tier</th><th>Category</th><th>Effective Date</th><th>Status</th><th></th>
+                <Th k="labourCode">Labour Code</Th><Th k="jobDescription">Job Description</Th><Th k="model">Model</Th><Th k="labourRate" className="text-end">Rate</Th>
+                <Th k="igst">IGST</Th><Th k="cgst">CGST</Th><Th k="sgst">SGST</Th><Th k="tier">Tier</Th><Th k="category">Category</Th><Th k="effectiveDate">Effective Date</Th><Th k="isActive">Status</Th><th></th>
               </tr>
             ) : (
               <tr>
-                <th>Part Code</th><th>Part Name</th><th>Labour Code</th><th>Job Description</th><th>Model</th>
-                <th className="text-end">Rate</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Tier</th><th>Category</th><th>Effective Date</th><th>Status</th><th></th>
+                <Th k="partCode">Part Code</Th><Th k="partName">Part Name</Th><Th k="labourCode">Labour Code</Th><Th k="jobDescription">Job Description</Th><Th k="model">Model</Th>
+                <Th k="labourRate" className="text-end">Rate</Th><Th k="igst">IGST</Th><Th k="cgst">CGST</Th><Th k="sgst">SGST</Th><Th k="tier">Tier</Th><Th k="category">Category</Th><Th k="effectiveDate">Effective Date</Th><Th k="isActive">Status</Th><th></th>
               </tr>
             )}
           </thead>
@@ -356,7 +424,7 @@ export function LabourMasterPage() {
                 ))}
             {rows.length === 0 && !loading && !error && (
               <tr><td colSpan={13} className="muted" style={{ textAlign: 'center', padding: 16 }}>
-                No {rateType === 'withoutPartwise' ? 'Without Partwise' : 'Partwise'} labour rates yet - import an Excel file above to get started.
+                {allRows.length > 0 ? 'No labour rates match these filters.' : `No ${rateType === 'withoutPartwise' ? 'Without Partwise' : 'Partwise'} labour rates yet - import an Excel file above to get started.`}
               </td></tr>
             )}
           </tbody>

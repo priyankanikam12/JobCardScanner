@@ -454,7 +454,7 @@ export function DealerRoleReportPage() {
                 {summary.dealers.length === 0 && <p className="muted">No dealers to show.</p>}
               </div>
               <p className="muted">
-                Created = job cards created in the period · Open + In Progress + Ready for Delivery + Invoiced + Other = Created · Closed overlaps Invoiced.
+                Created = job cards created in the period · Open + In Progress + Ready for Delivery + Invoiced + Other = Created · Invoiced includes every Closed job card.
               </p>
             </>
           )}
@@ -671,7 +671,7 @@ export function DealerRoleReportPage() {
             </table>
           </div>
           <p className="muted" style={{ marginTop: 6 }}>
-            Created = job cards created by a user of that role · Open + In Progress + Ready for Delivery + Invoiced + Other = Created · Closed overlaps Invoiced.
+            Created = job cards created by a user of that role · Open + In Progress + Ready for Delivery + Invoiced + Other = Created · Invoiced includes every Closed job card.
             {report.jobCardsTruncated ? ` The job-card list below and in the download shows the latest ${report.jobCards.length}; all counts are exact.` : ''}
           </p>
 

@@ -685,20 +685,21 @@ export function RepairBillCreatePage() {
               title={autoFilledFromJob ? 'Auto-filled from the linked Job.' : 'Search and link a Job above to fill this in.'}
             />
           </div>
-          <div className="field">
-            <label>Reg No</label>
-            <input
-              value={regNo}
-              onChange={(e) => setRegNo(e.target.value)}
-              readOnly
-              title={autoFilledFromJob ? 'Auto-filled from the linked Job.' : 'Search and link a Job above to fill this in.'}
-            />
-          </div>
+          {/* 2026-11-29: Chassis No first, then Reg No (requested). */}
           <div className="field">
             <label>Chassis No</label>
             <input
               value={chassisNo}
               onChange={(e) => setChassisNo(e.target.value)}
+              readOnly
+              title={autoFilledFromJob ? 'Auto-filled from the linked Job.' : 'Search and link a Job above to fill this in.'}
+            />
+          </div>
+          <div className="field">
+            <label>Reg No</label>
+            <input
+              value={regNo}
+              onChange={(e) => setRegNo(e.target.value)}
               readOnly
               title={autoFilledFromJob ? 'Auto-filled from the linked Job.' : 'Search and link a Job above to fill this in.'}
             />

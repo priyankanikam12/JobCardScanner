@@ -1239,7 +1239,10 @@ export function MaterialTransferCreatePage() {
                       <button
                         className="btn btn-sm"
                         type="button"
-                        onClick={() => autoAddLabourForPart(it)}
+                        onClick={() => {
+                          // 2026-11-29 (screenshot note "add alert like want to add labour for this part"): ask before staging the part's Labour codes.
+                          if (window.confirm(`Do you want to add the labour for part ${it.itemCode.trim()}?`)) void autoAddLabourForPart(it)
+                        }}
                         disabled={!jobCardId || !it.itemCode.trim()}
                         title={!jobCardId ? 'Link a Job first' : it.itemCode.trim() ? 'Auto-add every Labour Master Partwise code for this part' : 'Pick an Item Code first'}
                       >

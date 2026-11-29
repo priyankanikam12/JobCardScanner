@@ -100,6 +100,41 @@ public class UsersController : ControllerBase
         }));
     }
 
+    /// <summary>
+    /// 2026-11-29 ("access not set up yet" for prayash.jha, lakshy.nigam, shivaraj.sh ...): TenantIsolationFilter refuses EVERY request of a non-corporate login whose token has no
+    /// app_dealer_id ("this login has no dealer assigned"), including GET /api/auth/me - so the person signs in and then sees "Access not set up yet / You are not allowed to access another
+    /// dealer's data". These logins had Role = ServiceAdvisor (or similar) and Work Area locations ticked, but Dealer = All (DealerId null). Only CorporateAdmin / SystemAdmin may have no dealer.
+    /// When the saved login is not org-wide and has no dealer, take the dealer that owns its Work Area location(s) (DealerLocations); if that is not possible, refuse the save with a clear message.
+    /// </summary>
+    private async Task<string?> EnsureDealerAsync(User user, CancellationToken ct)
+    {
+        if (user.Role is StaffRole.CorporateAdmin or StaffRole.SystemAdmin) return null;
+        if (user.DealerId.HasValue) return null;
+
+        var codes = DeserializeLocationCodes(user.WorkLocationCodes).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToList();
+        if (codes.Count > 0)
+        {
+            var dealerIds = await _db.DealerLocations.AsNoTracking()
+                .Where(l => codes.Contains(l.LocationCode) && l.DealerId != null)
+                .Select(l => l.DealerId!.Value).Distinct().ToListAsync(ct);
+            if (dealerIds.Count == 1) { user.DealerId = dealerIds[0]; return null; }
+            if (dealerIds.Count > 1)
+                return "The selected Work Area locations belong to more than one dealer. Pick one dealer for this employee (a login can work for only one dealer).";
+
+            var dealerCodes = await _db.DealerLocations.AsNoTracking()
+                .Where(l => codes.Contains(l.LocationCode) && l.DealerCode != null)
+                .Select(l => l.DealerCode!).Distinct().ToListAsync(ct);
+            if (dealerCodes.Count > 0)
+            {
+                var ids = await _db.Dealers.AsNoTracking()
+                    .Where(d => d.BaplDmsDealerCode != null && dealerCodes.Contains(d.BaplDmsDealerCode))
+                    .Select(d => d.Id).Distinct().ToListAsync(ct);
+                if (ids.Count == 1) { user.DealerId = ids[0]; return null; }
+            }
+        }
+        return "A dealer is required for this role. Select the Dealer for this employee - only Corporate Admin / System Admin logins can be saved without a dealer.";
+    }
+
     [HttpPost]
     public async Task<IActionResult> Create(CreateUserRequest req)
     {
@@ -127,6 +162,8 @@ public class UsersController : ControllerBase
             Designation = req.Designation,
             WorkLocationCodes = SerializeLocationCodes(req.WorkLocationCodes),
         };
+        var dealerProblem = await EnsureDealerAsync(user, HttpContext.RequestAborted);
+        if (dealerProblem is not null) return BadRequest(new { message = dealerProblem });
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
         await _audit.LogAsync("User.Create", "User", user.Id.ToString(), new { user.Email, user.Role, user.Designation });
@@ -168,6 +205,8 @@ public class UsersController : ControllerBase
             user.PasswordHash = PasswordHasher.Hash(req.Password);
         }
 
+        var dealerProblem = await EnsureDealerAsync(user, HttpContext.RequestAborted);
+        if (dealerProblem is not null) return BadRequest(new { message = dealerProblem });
         await _db.SaveChangesAsync();
         await _audit.LogAsync("User.Update", "User", user.Id.ToString());
         return Ok(new { user.Id });
