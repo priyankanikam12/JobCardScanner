@@ -506,11 +506,12 @@ export function MaterialTransferCreatePage() {
       setLabourAddMessage(`Could not load Labour Master Partwise rates for ${it.itemCode}.`)
       return
     }
-    const alreadyStaged = new Set(itemsRef.current.filter((i) => i.sourcePartKey === it.key).map((i) => i.itemCode))
+    // 2026-11-30 (multiple labour charge): checked against EVERY Labour row on this transfer, not only the ones under this Part - two parts that share a Labour Code used to add it once each, so it was charged twice.
+    const alreadyStaged = new Set(itemsRef.current.filter((i) => i.itemType === 'Labour').map((i) => i.itemCode.trim().toUpperCase()))
     // the Labour Master can hold the SAME Labour Code on more than one row for a Part Code (e.g. one per model) - each code is staged once, the first row winning
     const seenCodes = new Set<string>()
     const toAdd = rows.filter((p) => {
-      if (!p.labourCode || alreadyStaged.has(p.labourCode) || seenCodes.has(p.labourCode)) return false
+      if (!p.labourCode || alreadyStaged.has(p.labourCode.trim().toUpperCase()) || seenCodes.has(p.labourCode)) return false
       seenCodes.add(p.labourCode)
       return true
     })

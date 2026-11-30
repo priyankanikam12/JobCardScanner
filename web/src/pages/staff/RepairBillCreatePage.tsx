@@ -213,6 +213,13 @@ export function RepairBillCreatePage() {
   }
   const commitLabourDraft = () => {
     if (!draftLabour.itemCode.trim() || !draftLabour.itemDescription.trim()) return
+    // 2026-11-30 (multiple labour charge): the same Labour Code could be added again and again (also on top of the labour that came in from the Material Transfer), so the bill charged it twice.
+    // A code already on the bill is refused here - change its Qty with the edit button instead.
+    const codeKey = draftLabour.itemCode.trim().toUpperCase()
+    if (items.some((i) => i.itemType === 'Labour' && i.key !== labourEditingKey && i.itemCode.trim().toUpperCase() === codeKey)) {
+      window.alert(`Labour ${draftLabour.itemCode.trim()} is already on this bill. Edit its quantity instead of adding it again.`)
+      return
+    }
     if (labourEditingKey) {
       updateItem(labourEditingKey, { ...draftLabour, key: labourEditingKey })
     } else {
