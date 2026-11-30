@@ -367,3 +367,84 @@ export function exportDealerSummaryPdf(s: DealerStageSummary): void {
   pdfPageNumbers(doc)
   doc.save(`DealerSummary_${stamp(s.generatedAt)}.pdf`)
 }
+// ---------------------------------------------------------------------------------------------
+// 2026-11-30 - job-card detail download for the all-dealers view (GET /api/dashboard/dealer-stage-report/job-cards):
+// "click Job Cards Created, then Download Excel / PDF -> every job card with dealer and work location".
+// ---------------------------------------------------------------------------------------------
+export interface JobCardListRow {
+  id: string
+  jobCardNumber: string
+  dealerName: string
+  dealerCode: string | null
+  locationCode: string | null
+  locationName: string | null
+  createdAt: string
+  closedAt: string | null
+  status: string
+  stage: string | null
+  bucket: string
+  createdBy: string
+  role: string
+  designation: string | null
+  customerName: string | null
+  customerMobile: string | null
+  model: string | null
+  regNo: string | null
+  chassisNo: string | null
+}
+export interface JobCardList {
+  generatedAt: string
+  dateFrom: string | null
+  dateTo: string | null
+  dateBasis: string
+  stage: string
+  total: number
+  truncated: boolean
+  rows: JobCardListRow[]
+}
+
+const LIST_HEAD = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Location Code', 'Job Card No', 'Created (IST)', 'Stage', 'Status', 'Closed (IST)', 'Created By', 'Role', 'Designation', 'Customer', 'Mobile', 'Model', 'Chassis No', 'Reg No']
+const listRows = (l: JobCardList, limit?: number): (string | number)[][] =>
+  (limit ? l.rows.slice(0, limit) : l.rows).map((j, i) => [
+    i + 1, j.dealerName, j.dealerCode ?? '-', j.locationName ?? '-', j.locationCode ?? '-', j.jobCardNumber, fmtDateTime(j.createdAt), j.stage ?? '-', j.status,
+    fmtDateTime(j.closedAt), j.createdBy, j.role, j.designation ?? '-', j.customerName ?? '-', j.customerMobile ?? '-', j.model ?? '-', j.chassisNo ?? '-', j.regNo ?? '-',
+  ])
+
+/** Excel: "Job Cards" sheet (one row per job card, dealer + work location first) plus the dealer-wise counts when the summary is at hand. */
+export function exportJobCardListExcel(l: JobCardList, stageLabel: string, summary?: DealerStageSummary | null): void {
+  const wb = XLSX.utils.book_new()
+  addSheet(wb, 'Job Cards', [
+    [`${stageLabel} - job cards`],
+    ['Period', periodLabel(l)],
+    ['Generated (IST)', fmtDateTime(l.generatedAt)],
+    ['Total job cards', l.total],
+    ...(l.truncated ? [[`Limited to the latest ${l.rows.length} rows; the total above is exact.`]] : []),
+    [],
+    LIST_HEAD,
+    ...listRows(l),
+  ], [6, 40, 12, 40, 14, 24, 18, 22, 14, 18, 24, 18, 18, 28, 14, 30, 22, 16])
+  if (summary) {
+    addSheet(wb, 'Dealer Summary', [SUMMARY_HEAD, ...summaryRows(summary), summaryTotalRow(summary)], [46, 12, 10, 8, 12, 18, 10, 8, 8, 11, 18, 13])
+  }
+  XLSX.writeFile(wb, `JobCards_${safeFile(stageLabel) || 'Report'}_${stamp(l.generatedAt)}.xlsx`)
+}
+
+/** PDF (A4 landscape): the same rows, capped like the other PDFs - the Excel has the full list. */
+export function exportJobCardListPdf(l: JobCardList, stageLabel: string): void {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+  pdfHeader(doc, `${stageLabel} - job cards`, [`Period: ${periodLabel(l)}   ·   Total: ${l.total}`], l.generatedAt)
+  const shown = Math.min(l.rows.length, PDF_JOB_ROW_CAP)
+  if (l.rows.length > shown || l.truncated) {
+    doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(120)
+      .text(`Showing the latest ${shown} job cards - the Excel download has the full list.`, 14, 35)
+  }
+  // Customer mobile, model and role are left out of the PDF to keep it readable; they are in the Excel.
+  const keep = [0, 1, 3, 5, 6, 7, 8, 10, 12, 13, 16, 17]
+  autoTable(doc, {
+    ...tableBase, startY: 38, styles: { fontSize: 7, cellPadding: 1.4 },
+    head: [keep.map((i) => LIST_HEAD[i])],
+    body: listRows(l, PDF_JOB_ROW_CAP).map((row) => keep.map((i) => String(row[i]))),
+  })
+  pdfPageNumbers(doc)
+  doc.save(`JobCards_${safeFile(stageLabel) || 'Report'}_${stamp(l.generatedAt)}.pdf`)
+}

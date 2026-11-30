@@ -7,8 +7,9 @@ import { isReportDealer } from '../../lib/reportDealers'
 import { MultiSelectDropdown } from '../../components/MultiSelectDropdown'
 import {
   STAGE_COLUMNS, exportDealerRoleReportExcel, exportDealerRoleReportPdf, exportDealerSummaryExcel, exportDealerSummaryPdf,
+  exportJobCardListExcel, exportJobCardListPdf,
   fmtDateOnly, fmtDateTime, periodLabel,
-  type DealerDocList, type DealerStageReport, type DealerStageSummary, type DocCounts, type StageCounts,
+  type DealerDocList, type JobCardList, type DealerStageReport, type DealerStageSummary, type DocCounts, type StageCounts,
 } from '../../lib/dealerRoleReportExport'
 import './BillPages.css'
 /**
@@ -298,19 +299,31 @@ export function DealerRoleReportPage() {
   const hasData = dealerId ? !isDocKey(status) && !!report && !loading : !!summary && !summaryLoading
   const selectedDealerName = dealers.find((d) => d.id === dealerId)?.name
 
-  const download = (kind: 'excel' | 'pdf') => {
+  const [downloading, setDownloading] = useState(false)
+  const download = async (kind: 'excel' | 'pdf') => {
     // 2026-11-27 ("unable to download the JC report"): a failure inside the export used to be silent. It is now shown on screen (and logged) so the real reason is visible.
     try {
       if (dealerId) {
         if (!report) return
         if (kind === 'excel') exportDealerRoleReportExcel(report); else exportDealerRoleReportPdf(report)
+      } else if (!isDocKey(status)) {
+        // 2026-11-30: on the all-dealers view with a KPI card selected, the download is the JOB CARDS behind that card (dealer + work location + details), not just the counts.
+        setDownloading(true)
+        const { data } = await staffApi.get<JobCardList>('/api/dashboard/dealer-stage-report/job-cards', {
+          params: { stage: status, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, dateBasis: dateBasis === 'closed' ? 'closed' : undefined, dealerIds: showAll ? undefined : dealers.map((d) => d.id).join(',') },
+        })
+        if (data.rows.length === 0) { window.alert('There are no job cards for this card and period.'); return }
+        if (kind === 'excel') exportJobCardListExcel(data, stageLabel(status), summary); else exportJobCardListPdf(data, stageLabel(status))
       } else {
         if (!summary) return
         if (kind === 'excel') exportDealerSummaryExcel(summary); else exportDealerSummaryPdf(summary)
       }
     } catch (err) {
       console.error('Dealer role report download failed', err)
-      window.alert(`Could not create the ${kind === 'excel' ? 'Excel' : 'PDF'} file: ${err instanceof Error ? err.message : String(err)}`)
+      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
+      window.alert(`Could not create the ${kind === 'excel' ? 'Excel' : 'PDF'} file: ${apiMsg ?? (err instanceof Error ? err.message : String(err))}`)
+    } finally {
+      setDownloading(false)
     }
   }
 
@@ -381,8 +394,8 @@ export function DealerRoleReportPage() {
           </div>
           <div className="field" style={{ marginLeft: 'auto', marginBottom: 0 }}>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-sm btn-excel" disabled={!hasData} onClick={() => download('excel')}>Download Excel</button>
-              <button className="btn btn-sm btn-pdf" disabled={!hasData} onClick={() => download('pdf')}>Download PDF</button>
+              <button className="btn btn-sm btn-excel" disabled={!hasData || downloading} onClick={() => void download('excel')}>{downloading ? 'Preparing…' : 'Download Excel'}</button>
+              <button className="btn btn-sm btn-pdf" disabled={!hasData || downloading} onClick={() => void download('pdf')}>Download PDF</button>
             </div>
           </div>
         </div>
@@ -728,4 +741,4 @@ export function DealerRoleReportPage() {
       )}
     </div>
   )
-}
+}

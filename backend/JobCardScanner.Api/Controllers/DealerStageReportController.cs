@@ -337,6 +337,116 @@ public class DealerStageReportController : ControllerBase
         });
     }
 
+    // ------------------------------------------------------------------ job-card detail list across dealers (Download Excel / PDF on the all-dealers view)
+
+    /// <summary>Cap on the all-dealers job-card download (the exact count is returned alongside).</summary>
+    private const int MaxJobListRows = 20000;
+
+    /// <summary>
+    /// 2026-11-30 ("click Job Cards Created, then Download Excel / PDF should download the created job cards with every detail, dealer and work location"):
+    /// GET .../job-cards?stage=&amp;dateFrom=&amp;dateTo=&amp;dateBasis=&amp;dealerIds= - one row per job card across the chosen dealers (all dealers when dealerIds is empty), for the KPI
+    /// card that was clicked. `stage` is created | notClosed | open | inProgress | readyForDelivery | invoiced | closed | other - the SAME rules as the cards (Classify / Closed /
+    /// not Closed-or-Cancelled), so the rows always add up to the card's number. Dates are India days, by created date unless dateBasis=closed. Newest first, capped at 20,000 rows
+    /// (`total` is the exact count). CorporateAdmin / SystemAdmin only (the controller's policy). Read-only.
+    /// </summary>
+    [HttpGet("job-cards")]
+    public async Task<IActionResult> JobCardsAcrossDealers([FromQuery] string? stage, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? dateBasis, [FromQuery] string? dealerIds)
+    {
+        var wanted = (dealerIds ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => Guid.TryParse(s, out var g) ? g : (Guid?)null)
+            .Where(g => g.HasValue).Select(g => g!.Value)
+            .ToList();
+        var stageKey = (stage ?? "created").Trim();
+
+        var dealersQuery = _db.Dealers.AsNoTracking().AsQueryable();
+        if (wanted.Count > 0) dealersQuery = dealersQuery.Where(d => wanted.Contains(d.Id));
+        var dealers = await dealersQuery.Select(d => new { d.Id, d.Name, d.Code }).ToListAsync();
+        var dealerById = dealers.ToDictionary(d => d.Id);
+        var dealerIdList = dealerById.Keys.ToList();
+
+        // location code -> name, for every dealer in scope (codes like CUS0288W7 are unique across dealers)
+        var locRows = await _db.DealerLocations.AsNoTracking().Where(l => l.DealerId != null && dealerIdList.Contains(l.DealerId.Value))
+            .Select(l => new { l.LocationCode, l.LocationName }).ToListAsync();
+        var locNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in locRows)
+            if (!string.IsNullOrWhiteSpace(r.LocationCode)) locNames[r.LocationCode.Trim()] = string.IsNullOrWhiteSpace(r.LocationName) ? r.LocationCode.Trim() : r.LocationName!.Trim();
+
+        var byClosed = IsClosedBasis(dateBasis);
+        var jobs = await ApplyDates(_db.JobCards.AsNoTracking().Where(j => dealerIdList.Contains(j.DealerId)), dateFrom, dateTo, byClosed)
+            .OrderByDescending(j => j.CreatedAt)
+            .Select(j => new
+            {
+                j.Id, j.JobCardNumber, j.DealerId, j.CreatedAt, j.ClosedAt, j.Status,
+                StageKey = j.CurrentStage != null ? j.CurrentStage.StageKey : null,
+                StageLabel = j.CurrentStage != null ? j.CurrentStage.Label : null,
+                Billed = _db.RepairBillDocs.Any(r => !r.IsDeleted && r.JobCardId == j.Id && r.Status == RepairBillDocStatus.Billed),
+                CreatedById = (Guid?)j.CreatedById,
+                RegNo = j.Vehicle != null ? j.Vehicle.RegNo : null,
+                ChassisNo = j.Vehicle != null ? j.Vehicle.Vin : null,
+                Model = j.Vehicle != null ? j.Vehicle.Model : null,
+                CustomerName = j.Customer != null ? j.Customer.Name : null,
+                CustomerMobile = j.Customer != null ? j.Customer.Mobile : null,
+                LocName = j.BaplServiceLocation,
+                LocCode = j.BaplServiceLocationCode,
+            })
+            .ToListAsync();
+
+        bool InStage(JobCardStatus status, string bucket) => stageKey switch
+        {
+            "closed" => status == JobCardStatus.Closed,
+            "notClosed" => status != JobCardStatus.Closed && status != JobCardStatus.Cancelled,
+            "open" => bucket == JobCardStageBuckets.Open,
+            "inProgress" => bucket == JobCardStageBuckets.InProgress,
+            "readyForDelivery" => bucket == JobCardStageBuckets.ReadyForDelivery,
+            "invoiced" => bucket == JobCardStageBuckets.Invoiced,
+            "other" => bucket == JobCardStageBuckets.Other,
+            _ => true, // created = every job card in the period
+        };
+
+        var picked = jobs
+            .Select(j => new { J = j, Bucket = JobCardStageBuckets.Classify(j.Status, j.StageKey, j.Billed) })
+            .Where(x => InStage(x.J.Status, x.Bucket))
+            .ToList();
+
+        var creatorIds = picked.Where(x => x.J.CreatedById != null).Select(x => x.J.CreatedById!.Value).Distinct().ToList();
+        var creators = await _db.Users.AsNoTracking().Where(u => creatorIds.Contains(u.Id)).Select(u => new { u.Id, u.Name, u.Role, u.Designation }).ToListAsync();
+        var creatorById = creators.ToDictionary(u => u.Id);
+
+        string? Pretty(string? v)
+        {
+            if (string.IsNullOrWhiteSpace(v)) return null;
+            v = v.Trim();
+            return locNames.TryGetValue(v, out var n) && !n.Equals(v, StringComparison.OrdinalIgnoreCase) ? n : v;
+        }
+
+        var rows = picked.Take(MaxJobListRows).Select(x =>
+        {
+            var j = x.J;
+            var d = dealerById[j.DealerId];
+            string createdBy = "—", role = "Unknown";
+            string? designation = null;
+            if (j.CreatedById is Guid uid && creatorById.TryGetValue(uid, out var u)) { createdBy = u.Name; role = u.Role.ToString(); designation = string.IsNullOrWhiteSpace(u.Designation) ? null : u.Designation.Trim(); }
+            var code = string.IsNullOrWhiteSpace(j.LocCode) ? null : j.LocCode.Trim();
+            // the saved location NAME wins; else the name of the saved CODE from the ERP-synced list; else the code itself
+            var name = !string.IsNullOrWhiteSpace(j.LocName) ? j.LocName.Trim() : Pretty(code);
+            return new JobListRow(j.Id, j.JobCardNumber, d.Name, d.Code, code, name, j.CreatedAt, j.ClosedAt, j.Status.ToString(), j.StageLabel, x.Bucket,
+                createdBy, role, designation, j.CustomerName, j.CustomerMobile, j.Model, j.RegNo, j.ChassisNo);
+        }).ToList();
+
+        return Ok(new
+        {
+            generatedAt = DateTime.UtcNow,
+            dateFrom,
+            dateTo,
+            dateBasis = byClosed ? "closed" : "created",
+            stage = stageKey,
+            total = picked.Count,
+            truncated = picked.Count > MaxJobListRows,
+            rows,
+        });
+    }
+
     // ------------------------------------------------------------------ one dealer's documents (dashboard Material Transfer / Repair Bill cards)
 
     /// <summary>
@@ -475,5 +585,6 @@ public class DealerStageReportController : ControllerBase
     private sealed record RoleRow(string Role, int Users, int Created, int Open, int InProgress, int ReadyForDelivery, int Invoiced, int Closed, int Other, int NotClosed, List<PersonRow> People);
     private sealed record DocItemRow(string? Code, string? Description, string? ItemType, decimal Qty, decimal Rate, decimal Amount);
     private sealed record DocRow(Guid Id, string Number, DateOnly Date, string Status, string? Party, string? RegNo, string? ChassisNo, string? Location, string? Type, string? JobNo, int ItemCount, decimal TotalAmount, string? PreparedBy, List<DocItemRow> Items);
+    private sealed record JobListRow(Guid Id, string JobCardNumber, string DealerName, string? DealerCode, string? LocationCode, string? LocationName, DateTime CreatedAt, DateTime? ClosedAt, string Status, string? Stage, string Bucket, string CreatedBy, string Role, string? Designation, string? CustomerName, string? CustomerMobile, string? Model, string? RegNo, string? ChassisNo);
     private sealed record JobRow(Guid Id, string JobCardNumber, DateTime CreatedAt, string Status, string? Stage, string Bucket, DateTime? ClosedAt, Guid? CreatedById, string CreatedBy, string Role, string? RegNo, string? ChassisNo, string? CustomerName, string? Location);
-}
+}
