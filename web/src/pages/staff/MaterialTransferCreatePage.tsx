@@ -651,6 +651,16 @@ export function MaterialTransferCreatePage() {
         billPrice: stock?.billPrice,
       })
     })
+    // 2026-12-01 ("3.00-10 ENERGY RIDE EV ... No item matches"): the list was built ONLY from the Item Master rows - a part that is in Part Upload for this Location but that the
+    // Item Master has no row for was used just to add stock to Item Master rows and was never listed itself, so it could not be found or picked at all. Such parts are added here
+    // (Part Upload description / HSN / balance / bill price). Picking one finds no Item Master price, so the existing "No Item Master price found - Rate/MRP left for manual entry"
+    // warning shows and Rate / GST are typed in by hand.
+    uploadedParts.forEach((u) => {
+      const key = u.itemCode.trim().toUpperCase()
+      if (!key || seen.has(key)) return
+      seen.add(key)
+      out.push({ ...u })
+    })
     return out
   })()
 
