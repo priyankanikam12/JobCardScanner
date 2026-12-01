@@ -31,12 +31,14 @@ public class VehicleSaleOverridesController : ControllerBase
     private readonly JobCardScannerDbContext _db;
     private readonly ICurrentUserService _currentUser;
     private readonly IAuditLogService _audit;
+    private readonly IDmsBaplDataService _dmsBaplData;
 
-    public VehicleSaleOverridesController(JobCardScannerDbContext db, ICurrentUserService currentUser, IAuditLogService audit)
+    public VehicleSaleOverridesController(JobCardScannerDbContext db, ICurrentUserService currentUser, IAuditLogService audit, IDmsBaplDataService dmsBaplData)
     {
         _db = db;
         _currentUser = currentUser;
         _audit = audit;
+        _dmsBaplData = dmsBaplData;
     }
 
     [HttpPost]
@@ -48,7 +50,28 @@ public class VehicleSaleOverridesController : ControllerBase
         if (string.IsNullOrWhiteSpace(chassisNo)) return BadRequest(new { message = "Chassis No. is required." });
         if (string.IsNullOrWhiteSpace(regNo)) return BadRequest(new { message = "Reg No. is required." });
 
+
+        // 2026-12-01 ("give access to all role to edit reg no"): every staff role may correct a Reg No now (RouteGuardMiddleware no longer limits this URL to Corporate / System Admin).
+        // So that this cannot be used to change ANOTHER dealer's vehicle, a dealer-side login can only save for a chassis that is in its OWN dealer's vehicle sales - the same list
+        // the Vehicle Sale page shows it, resolved on the server from the login, never from the request. CorporateAdmin / SystemAdmin are not limited.
+        if (_currentUser.Role is not (StaffRole.CorporateAdmin or StaffRole.SystemAdmin))
+        {
+            string? ownDealerCode = _currentUser.DealerId is null
+                ? null
+                : await _db.Dealers.AsNoTracking().Where(d => d.Id == _currentUser.DealerId).Select(d => d.BaplDmsDealerCode).FirstOrDefaultAsync();
+            if (string.IsNullOrWhiteSpace(ownDealerCode))
+                return StatusCode(403, new { message = "This login has no dealer assigned, so a Reg No cannot be changed." });
+            // Asks for ONE page of the vehicle sales matching this chassis (the same call the Vehicle Sale page's search uses), not the dealer's whole sales list - the first version
+            // loaded everything and took ~26 s per save.
+            IReadOnlyList<DmsBaplDataVehicleSaleRow> sales;
+            try { (sales, _) = await _dmsBaplData.GetVehicleSalesPageAsync(chassisNo, ownDealerCode, 1, 20, HttpContext.RequestAborted); }
+            catch (InvalidOperationException ex) { return StatusCode(502, new { message = ex.Message }); }
+            if (!sales.Any(s => string.Equals(s.ChassisNo?.Trim(), chassisNo, StringComparison.OrdinalIgnoreCase)))
+                return StatusCode(403, new { message = "This vehicle does not belong to your dealer, so its Reg No cannot be changed." });
+        }
+
         var existing = await _db.VehicleSaleOverrides.FirstOrDefaultAsync(o => o.ChassisNo == chassisNo);
+
         if (existing is null)
         {
             existing = new VehicleSaleOverride

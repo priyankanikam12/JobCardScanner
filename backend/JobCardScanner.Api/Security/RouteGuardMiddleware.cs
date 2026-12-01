@@ -10,8 +10,7 @@ namespace JobCardScanner.Api.Security;
 ///
 /// Corporate-only rules (CorporateAdmin / SystemAdmin; every other role gets HTTP 403, an anonymous caller 401):
 ///   any method   /api/admin/**                      (the Azure directory list, the dealer import ... - DMS-02)     also requires a Microsoft-issued token (see CorporateRequiresAzureAd)
-///   writes only  /api/vehicle-sale-overrides        (DMS-04: registration-number overwrite)
-///                /api/menu-access                   (DMS-04: role matrix, role modes)   - reading stays open to the menu code
+///   writes only  /api/menu-access                   (DMS-04: role matrix, role modes)   - reading stays open to the menu code
 ///                /api/workflow-stages               (DMS-10)
 ///                /api/service-menu-master           (DMS-09)
 ///                /api/extended-battery-warranty-schemes (DMS-09)
@@ -40,7 +39,8 @@ public sealed class RouteGuardMiddleware
     private static readonly Rule[] CorporateOnly =
     {
         new("/api/admin", false, true),
-        new("/api/vehicle-sale-overrides", true, false),
+        // 2026-12-01 ("give access to all role to edit reg no"): /api/vehicle-sale-overrides was removed from this list - every staff role may now correct a Reg No. The DMS-04 risk
+        // (changing another dealer's vehicle) is closed inside VehicleSaleOverridesController.Save instead: a dealer role can only save for a chassis in ITS OWN dealer's vehicle sales.
         new("/api/menu-access", true, false),
         new("/api/workflow-stages", true, false),
         new("/api/service-menu-master", true, false),
