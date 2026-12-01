@@ -70,8 +70,14 @@ export function PartSearchInput({ parts, value, onChangeText, onPick, placeholde
   const inputRef = useRef<HTMLInputElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null)
   const q = value.trim().toLowerCase()
+  // 2026-12-01 ("if the order of the words is changed that must also search"): every WORD typed must appear in the code or the description, in any order and with any spacing
+  // (a stored Part No with a double space no longer hides the part). One word behaves exactly as before.
+  const words = q.split(/\s+/).filter(Boolean)
   const matches = q.length === 0 ? [] : parts
-    .filter((p) => p.itemCode.toLowerCase().includes(q) || (p.description ?? '').toLowerCase().includes(q))
+    .filter((p) => {
+      const hay = `${p.itemCode} ${p.description ?? ''}`.toLowerCase()
+      return words.every((w) => hay.includes(w))
+    })
     // 2026-09-23 ("in dropdown show order which have qty this order show in dropdown"): items with
     // a confirmed real balance float to the top (highest quantity first) instead of the previous
     // unordered (catalog-preload-then-overlay) order - out-of-stock/unknown-stock rows (both read

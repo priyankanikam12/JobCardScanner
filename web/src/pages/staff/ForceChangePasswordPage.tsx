@@ -5,7 +5,7 @@ import { clearMustChangePassword } from '../../auth/dealerSession'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
 import { PasswordInput } from '../../components/PasswordInput'
 import bgaussLogo from '../../assets/BG_Logo.png'
-import scootyImg from '../../assets/Bg0-scooty.png'
+import scootyImg from '../../assets/Bg0-scooty.webp'   // 2026-12-01: was a 1.9 MB png, now ~210 KB webp
 import './LoginPage.css'
 
 /**

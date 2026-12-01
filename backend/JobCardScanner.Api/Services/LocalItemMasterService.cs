@@ -230,9 +230,11 @@ public class LocalItemMasterService : ILocalItemMasterService
     {
         // take <= 0 = no limit (whole catalogue). Otherwise an int we validate here, so it is safe to inline.
         var top = take <= 0 ? "" : $"TOP ({Math.Min(take, 100_000)})";
-        var trimmed = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
-        // Escape LIKE wildcards so a typed "%" or "_" is searched literally.
-        var like = trimmed is null ? null : "%" + trimmed.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_").Replace("[", "\\[") + "%";
+        // 2026-12-01 ("if the order of the words is changed that must also search"): every WORD typed has to appear in the code, name, display name or HSN - in any order and with
+        // any spacing - instead of the whole text having to be one exact piece. A single word behaves exactly as before. LIKE wildcards in a word are escaped so "%" / "_" are literal.
+        var words = string.IsNullOrWhiteSpace(q) ? Array.Empty<string>() : q.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var wordClause = string.Concat(words.Select((_, i) =>
+            $" AND (m.[ItemCode] LIKE @w{i} ESCAPE '\\' OR m.[ItemName] LIKE @w{i} ESCAPE '\\' OR m.[DisplayName] LIKE @w{i} ESCAPE '\\' OR m.[HSNCode] LIKE @w{i} ESCAPE '\\')"));
 
         // Everyone except CorporateAdmin / SystemAdmin: active (Y or NULL) AND not a discontinued A2 / B8 part.
         // INTERPRETATION (flagged): "ItemName starts with A2 / B8" is matched on the trimmed ItemName, case-insensitively
@@ -254,23 +256,16 @@ public class LocalItemMasterService : ILocalItemMasterService
                 m.[Item_Type]                                      AS ItemType,
                 m.[Status]                                         AS Status
             FROM [dbo].[C_ItemMaster] m
-            WHERE m.[ProductMainGroupId] = @grp
-              AND (@like IS NULL
-                   OR m.[ItemCode]    LIKE @like ESCAPE '\'
-                   OR m.[ItemName]    LIKE @like ESCAPE '\'
-                   OR m.[DisplayName] LIKE @like ESCAPE '\'
-                   OR m.[HSNCode]     LIKE @like ESCAPE '\'){roleClause}
+            WHERE m.[ProductMainGroupId] = @grp{wordClause}{roleClause}
             ORDER BY m.[ItemName], m.[ItemCode]"; // same order the page always had (BaplDealerService.SearchItemMasterAsync: ORDER BY ItemName)
 
-        var ps = new object[]
-        {
-            new SqlParameter("@like", SqlDbType.NVarChar, 400) { Value = (object?)like ?? DBNull.Value },
-            new SqlParameter("@grp", SqlDbType.Int) { Value = SpareMainGroupId },
-        };
+        var ps = new List<object> { new SqlParameter("@grp", SqlDbType.Int) { Value = SpareMainGroupId } };
+        ps.AddRange(words.Select((w, i) => (object)new SqlParameter($"@w{i}", SqlDbType.NVarChar, 400)
+            { Value = "%" + w.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_").Replace("[", "\\[") + "%" }));
 
         try
         {
-            return await _db.Database.SqlQueryRaw<LocalItemMasterRow>(sql, ps).ToListAsync(ct);
+            return await _db.Database.SqlQueryRaw<LocalItemMasterRow>(sql, ps.ToArray()).ToListAsync(ct);
         }
         catch (Exception ex) when (IsMissingTable(ex))
         {

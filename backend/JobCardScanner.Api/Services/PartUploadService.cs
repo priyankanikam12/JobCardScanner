@@ -103,8 +103,14 @@ public class PartUploadService : IPartUploadService
         if (dateTo is not null) query = query.Where(p => p.ReportDate <= dateTo);
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var s = search.Trim();
-            query = query.Where(p => p.PartNo.Contains(s) || (p.Description != null && p.Description.Contains(s)) || (p.HsnSacCode != null && p.HsnSacCode.Contains(s)));
+            // 2026-12-01 ("the exact Part No does not search"): the typed text used to have to be ONE exact substring, so a Part No stored with a double space, a
+            // non-breaking space or a trailing blank never matched the text typed / copied from the screen (the screen collapses spaces). Now every WORD typed must appear
+            // somewhere in the Part No, Description or HSN (any order, any spacing) - typing the whole Part No finds it, and so does "3.00-10 energy".
+            foreach (var word in search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var w = word;
+                query = query.Where(p => p.PartNo.Contains(w) || (p.Description != null && p.Description.Contains(w)) || (p.HsnSacCode != null && p.HsnSacCode.Contains(w)));
+            }
         }
         var rows = await query.OrderBy(p => p.PartNo).Take(2000).ToListAsync(ct);
         if (rows.Count > 0) await AttachMtTransferQtyAsync(rows, dealerId, ct);

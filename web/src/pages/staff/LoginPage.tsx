@@ -8,7 +8,8 @@ import { PasswordInput } from '../../components/PasswordInput'
 import bgaussLogo from '../../assets/BGauss_Logo.png'
 // 2026-11-25 ("add 3d ui for login page and replace that scooty with attached scooty"): the single scooter picture is replaced by the BGauss range line-up (Oowah Max, Oowah, RUV350, C12 Max R, BG Max) -
 // web/src/assets/BGauss_Lineup.png, a transparent, web-sized copy of the supplied picture. The old Bg0-scooty.png is no longer used here (it can stay in the folder or be deleted).
-import lineupImg from '../../assets/BGauss_Lineup.png'
+// 2026-12-01 (slow opening): the .png was 11.5 MB (6184x2772) and was downloaded on every login page open; BGauss_Lineup.webp is the same picture at 2000 px wide, transparent, ~220 KB.
+import lineupImg from '../../assets/BGauss_Lineup.webp'
 import './LoginPage.css'
 
 type Mode = 'staff' | 'dealer'

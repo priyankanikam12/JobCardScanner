@@ -127,10 +127,19 @@ public class JobCardsController : ControllerBase
         var partUploadOnlyRows = new List<PartsCatalogRow>();
         if (_currentUser.DealerId.HasValue)
         {
-            // ALL of this dealer's locations, limited below to the user's Work Area when it has one - the quantity is the SUM over what is left.
-            var uploads = await _partUploads.GetAsync(_currentUser.DealerId.Value, null, null, HttpContext.RequestAborted);
+            // ALL of this dealer's locations, limited to the user's Work Area when it has one - the quantity is the SUM over what is left.
+            // 2026-12-01 ("the part is in Part Upload for my location but does not show in Suggest a part"): this used to call _partUploads.GetAsync, which returns only the
+            // FIRST 2000 rows of the dealer (all locations together) in Part No order - a dealer with more than 2000 uploaded rows lost every part that sorts late (e.g. a code
+            // starting "3.00-10 ..." comes after all the "2..." codes), so it never reached the search. Read the rows directly instead: no row cap, only the columns used here.
+            var dealerUploadsQuery = _db.PartUploads.AsNoTracking().Where(p => p.DealerId == _currentUser.DealerId.Value);
             if (isLocationRestricted)
-                uploads = uploads.Where(u => u.LocationCode != null && allowedLocations.Contains(u.LocationCode, StringComparer.OrdinalIgnoreCase)).ToList();
+            {
+                var allowedList = allowedLocations.ToList();
+                dealerUploadsQuery = dealerUploadsQuery.Where(p => allowedList.Contains(p.LocationCode));
+            }
+            var uploads = await dealerUploadsQuery
+                .Select(p => new { p.PartNo, p.LocationCode, p.BalQty, p.Description, p.HsnSacCode, p.BillPrice, p.UploadedAt })
+                .ToListAsync(HttpContext.RequestAborted);
 
             foreach (var u in uploads)
             {
@@ -149,8 +158,14 @@ public class JobCardsController : ControllerBase
             // DOES know - but excluded as inactive / discontinued / another group - must stay hidden, so ask the master which of these codes it
             // knows (an unfiltered lookup) and only keep the ones it has never heard of.
             var activeCodes = new HashSet<string>(items.Select(i => i.ItemCode.Trim()), StringComparer.OrdinalIgnoreCase);
+            // 2026-12-01: only the uploaded codes that match what was typed are candidates (the rows are filtered by the search text below anyway), so the 2000 cap on the
+            // Item Master code check can no longer cut off the very part being searched for.
+            // 2026-12-01 ("the exact Part No does not search"): every WORD typed must appear in the code or description (any order, any spacing), same rule as the Part Upload page.
+            var typedWords = (q ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            bool TypedMatches(string code, string? description) =>
+                typedWords.All(w => code.Contains(w, StringComparison.OrdinalIgnoreCase) || (description != null && description.Contains(w, StringComparison.OrdinalIgnoreCase)));
             var candidateCodes = uploads
-                .Where(u => !string.IsNullOrWhiteSpace(u.PartNo))
+                .Where(u => !string.IsNullOrWhiteSpace(u.PartNo) && TypedMatches(u.PartNo, u.Description))
                 .Select(u => u.PartNo.Trim())
                 .Where(c => !activeCodes.Contains(c))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -187,13 +202,7 @@ public class JobCardsController : ControllerBase
                 .ToList();
 
             if (!string.IsNullOrWhiteSpace(q))
-            {
-                var needle = q.Trim();
-                partUploadOnlyRows = partUploadOnlyRows
-                    .Where(r => r.ItemCode.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                        || (r.Description != null && r.Description.Contains(needle, StringComparison.OrdinalIgnoreCase)))
-                    .ToList();
-            }
+                partUploadOnlyRows = partUploadOnlyRows.Where(r => TypedMatches(r.ItemCode, r.Description)).ToList();
         }
 
         IReadOnlyList<PartStockAt>? StockAt(string code) =>
