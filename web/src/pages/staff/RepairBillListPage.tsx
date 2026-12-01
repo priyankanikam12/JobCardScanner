@@ -7,6 +7,7 @@ import type { BaplDmsWorkshop, CombinedRepairBillRow, JobCardDetail, RepairBillD
 import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
 import { RecordDetailModal } from '../../components/RecordDetailModal'
+import { withInsurerBillTo } from '../../lib/insurerBillTo'
 import { buildRepairBillTaxInvoicePrintHtml, taxInvoiceContextFromJobCard, type TaxInvoiceContext } from '../../lib/repairBillInvoicePrintHtml'
 import './BillPages.css'
 
@@ -200,6 +201,7 @@ export function RepairBillListPage() {
           /* best-effort - the invoice still prints without the job card's customer/vehicle extras */
         }
       }
+      ctx = await withInsurerBillTo(bill, ctx)   // 2026-12-01: insurance claim -> invoice in the insurer's name
       win.document.open()
       win.document.write(buildRepairBillTaxInvoicePrintHtml(bill, ctx))
       win.document.close()

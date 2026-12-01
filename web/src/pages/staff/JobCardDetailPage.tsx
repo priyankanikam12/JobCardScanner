@@ -12,6 +12,7 @@ import { buildEstimatePrintHtml, buildJobCardPrintHtml } from '../../lib/jobCard
 // 2026-10-04 ("in print button which invoice is there that was repair bill invoice ... we need to
 // print in that same format"): the Invoice print option uses the DMS "GST TAX INVOICE" layout -
 // see lib/repairBillInvoicePrintHtml.ts.
+import { withInsurerBillTo } from '../../lib/insurerBillTo'
 import { buildRepairBillTaxInvoicePrintHtml, taxInvoiceContextFromJobCard } from '../../lib/repairBillInvoicePrintHtml'
 // 2026-10-23: one size for the boxes and buttons of the Part / Labour suggestion rows and tables - see components/suggest-row.css
 import '../../components/suggest-row.css'
@@ -404,7 +405,7 @@ function PrintMenu({ jc, setMsg }: { jc: JobCardDetail; setMsg: (m: string | nul
         }
         throw err404
       }
-      showInWindow(win, buildRepairBillTaxInvoicePrintHtml(billed, taxInvoiceContextFromJobCard(jc)))
+      showInWindow(win, buildRepairBillTaxInvoicePrintHtml(billed, await withInsurerBillTo(billed, taxInvoiceContextFromJobCard(jc))))
     } catch (err: unknown) {
       win.close()
       // 2026-10-05: a 403 means this login's role isn't allowed to read repair bills at all (the Invoice

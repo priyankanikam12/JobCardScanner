@@ -41,6 +41,8 @@ export interface TaxInvoiceContext {
   jobType?: string | null
   jobSource?: string | null
   technician?: string | null
+  /** 2026-12-01: the insurer's own details (from Ledger Master) - used for the Customer Details card when the bill has an insurance company. See lib/insurerBillTo.ts. */
+  insurer?: { phone?: string | null; address?: string | null; state?: string | null; city?: string | null; gstin?: string | null } | null
 }
 
 const invEsc = (v: unknown): string =>
@@ -206,6 +208,9 @@ export function buildRepairBillTaxInvoicePrintHtml(bill: RepairBillDoc, ctx: Tax
   const dealerSub = !dealerLines.length && ctx.dealerCode ? `<div class="line">Dealer Code : ${invEsc(ctx.dealerCode)}</div>` : ''
 
   const customerName = ctx.customerName ?? bill.partyName
+  // 2026-12-01 (insurance claim): a bill with an insurance company is invoiced IN THE INSURER'S NAME - the vehicle owner (the insured) is printed as its own row instead.
+  const insurerName = String(bill.insuranceCompanyName ?? '').trim()
+  const insurer = ctx.insurer ?? null
   const chassis = ctx.chassisNo ?? bill.chassisNo
   const regNo = ctx.registrationNo ?? bill.regNo
   const jobNo = ctx.jobNo ?? bill.jobCardNumber
@@ -270,12 +275,18 @@ export function buildRepairBillTaxInvoicePrintHtml(bill: RepairBillDoc, ctx: Tax
   <div class="card">
     <div class="card-title">Customer Details</div>
     <table class="kv">
-      <tr><td class="k">Customer Name</td><td>${invTxt(customerName)}</td></tr>
+${insurerName ? `      <tr><td class="k">Customer Name</td><td>${invTxt(insurerName)}</td></tr>
+      <tr><td class="k">Phone</td><td>${invTxt(insurer?.phone)}</td></tr>
+      <tr><td class="k">Address</td><td>${invTxt(insurer?.address)}</td></tr>
+      <tr><td class="k">State</td><td>${invTxt(insurer?.state)}</td></tr>
+      <tr><td class="k">City</td><td>${invTxt(insurer?.city)}</td></tr>
+      <tr><td class="k">GSTIN</td><td>${invTxt(insurer?.gstin)}</td></tr>
+      <tr><td class="k">Insured (Vehicle Owner)</td><td>${invTxt(customerName)}${String(ctx.customerPhone ?? '').trim() ? ` (${invEsc(String(ctx.customerPhone).trim())})` : ''}</td></tr>` : `      <tr><td class="k">Customer Name</td><td>${invTxt(customerName)}</td></tr>
       <tr><td class="k">Phone</td><td>${invTxt(ctx.customerPhone)}</td></tr>
       <tr><td class="k">Address</td><td>${invTxt(ctx.customerAddress)}</td></tr>
       <tr><td class="k">State</td><td>${invTxt(ctx.customerState)}</td></tr>
       <tr><td class="k">City</td><td>${invTxt(ctx.customerCity)}</td></tr>
-      <tr><td class="k">GSTIN</td><td>${invTxt(ctx.customerGstin)}</td></tr>
+      <tr><td class="k">GSTIN</td><td>${invTxt(ctx.customerGstin)}</td></tr>`}
     </table>
   </div>
 

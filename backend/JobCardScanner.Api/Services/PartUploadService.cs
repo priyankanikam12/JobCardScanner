@@ -200,6 +200,15 @@ public class PartUploadService : IPartUploadService
         return s.Length > 0 && decimal.TryParse(s, out var d) ? d : null;
     }
 
+    /// <summary>One data row of the Excel as read, before repeated Part_No rows are merged (see ImportAsync).</summary>
+    private sealed class ParsedPartRow
+    {
+        public int Row; public string PartNo = default!; public string? Desc;
+        public decimal? OpenBal, Purchase, Receipt, PPurChln, Total, Sale, BrIss, MtrlIss, StAdj, PartsChln, PurReturn, SaleReturn, SaleChln, BalQty, BalAmnt, QtyReqd, MinOrder, BillPrice;
+        public string? Hsn, Group, ItemType;
+        public ParsedPartRow Clone() => (ParsedPartRow)MemberwiseClone();
+    }
+
     public async Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default)
     {
         locationCode = locationCode.Trim();
@@ -249,6 +258,11 @@ public class PartUploadService : IPartUploadService
             .ToDictionaryAsync(p => p.PartNo.Trim().ToUpperInvariant(), ct);
 
         int inserted = 0, updated = 0, unchanged = 0, skipped = 0, total = 0;
+
+        // 2026-12-01 ("repeated Part_No: add the Bal Qty into one row, and import the details of the row with the highest Bal Qty"): the file is read first, then every Part_No that
+        // appears more than once is merged into ONE row - Bal Qty and Bal Amnt are ADDED together, every other column (description, rate, HSN, group ...) comes from the repeated row that
+        // has the highest Bal Qty (the later row on a tie). Each merge is named in a warning, with the Excel rows and the quantities added, so nothing is merged silently.
+        var parsed = new List<ParsedPartRow>();
         for (var r = 2; r <= lastRow; r++)
         {
             var partNo = CellText(ws, r, colPartNo);
@@ -259,29 +273,46 @@ public class PartUploadService : IPartUploadService
                 continue;
             }
             total++;
+            parsed.Add(new ParsedPartRow
+            {
+                Row = r, PartNo = partNo, Desc = CellText(ws, r, colDesc),
+                OpenBal = CellDecimal(ws, r, colOpenBal), Purchase = CellDecimal(ws, r, colPurchase), Receipt = CellDecimal(ws, r, colReceipt),
+                PPurChln = CellDecimal(ws, r, colPPurChln), Total = CellDecimal(ws, r, colTotal), Sale = CellDecimal(ws, r, colSale),
+                BrIss = CellDecimal(ws, r, colBrIss), MtrlIss = CellDecimal(ws, r, colMtrlIss), StAdj = CellDecimal(ws, r, colStAdj),
+                PartsChln = CellDecimal(ws, r, colPartsChln), PurReturn = CellDecimal(ws, r, colPurReturn), SaleReturn = CellDecimal(ws, r, colSaleReturn),
+                SaleChln = CellDecimal(ws, r, colSaleChln), BalQty = CellDecimal(ws, r, colBalQty), BalAmnt = CellDecimal(ws, r, colBalAmnt),
+                QtyReqd = CellDecimal(ws, r, colQtyReqd), MinOrder = CellDecimal(ws, r, colMinOrder), BillPrice = CellDecimal(ws, r, colBillPrice),
+                Hsn = CellText(ws, r, colHsn), Group = CellText(ws, r, colGroup), ItemType = CellText(ws, r, colItemType),
+            });
+        }
 
-            var desc = CellText(ws, r, colDesc);
-            var openBal = CellDecimal(ws, r, colOpenBal);
-            var purchase = CellDecimal(ws, r, colPurchase);
-            var receipt = CellDecimal(ws, r, colReceipt);
-            var pPurChln = CellDecimal(ws, r, colPPurChln);
-            var totalCol = CellDecimal(ws, r, colTotal);
-            var sale = CellDecimal(ws, r, colSale);
-            var brIss = CellDecimal(ws, r, colBrIss);
-            var mtrlIss = CellDecimal(ws, r, colMtrlIss);
-            var stAdj = CellDecimal(ws, r, colStAdj);
-            var partsChln = CellDecimal(ws, r, colPartsChln);
-            var purReturn = CellDecimal(ws, r, colPurReturn);
-            var saleReturn = CellDecimal(ws, r, colSaleReturn);
-            var saleChln = CellDecimal(ws, r, colSaleChln);
-            var balQty = CellDecimal(ws, r, colBalQty);
-            var balAmnt = CellDecimal(ws, r, colBalAmnt);
-            var qtyReqd = CellDecimal(ws, r, colQtyReqd);
-            var minOrder = CellDecimal(ws, r, colMinOrder);
-            var billPrice = CellDecimal(ws, r, colBillPrice);
-            var hsn = CellText(ws, r, colHsn);
-            var group = CellText(ws, r, colGroup);
-            var itemType = CellText(ws, r, colItemType);
+        var merged = new List<ParsedPartRow>();
+        var mergeNotes = new List<string>();
+        int mergedRepeats = 0;
+        foreach (var g in parsed.GroupBy(x => x.PartNo.Trim().ToUpperInvariant()))
+        {
+            var rows = g.ToList();
+            if (rows.Count == 1) { merged.Add(rows[0]); continue; }
+            var best = rows[0];
+            foreach (var x in rows) if ((x.BalQty ?? 0) >= (best.BalQty ?? 0)) best = x;
+            decimal? SumOf(Func<ParsedPartRow, decimal?> f) => rows.Any(x => f(x) != null) ? rows.Sum(x => f(x) ?? 0) : null;
+            var m = best.Clone();
+            m.BalQty = SumOf(x => x.BalQty);
+            m.BalAmnt = SumOf(x => x.BalAmnt);
+            merged.Add(m);
+            mergedRepeats += rows.Count - 1;
+            if (mergeNotes.Count < 15)
+                mergeNotes.Add($"{best.PartNo.Trim()} (Excel rows {string.Join(", ", rows.Select(x => x.Row))}: Bal Qty {string.Join(" + ", rows.Select(x => (x.BalQty ?? 0).ToString("0.##")))} = {(m.BalQty ?? 0):0.##}; details from row {best.Row})");
+        }
+        if (mergedRepeats > 0)
+            warnings.Add($"{mergedRepeats} repeated Part_No row(s) were merged into one row per part - Bal Qty added together, other details taken from the row with the highest Bal Qty: {string.Join("; ", mergeNotes)}{(mergeNotes.Count < parsed.GroupBy(x => x.PartNo.Trim().ToUpperInvariant()).Count(g => g.Count() > 1) ? "; ..." : "")}.");
+
+        foreach (var p in merged)
+        {
+            var partNo = p.PartNo; var desc = p.Desc; var openBal = p.OpenBal; var purchase = p.Purchase; var receipt = p.Receipt; var pPurChln = p.PPurChln;
+            var totalCol = p.Total; var sale = p.Sale; var brIss = p.BrIss; var mtrlIss = p.MtrlIss; var stAdj = p.StAdj; var partsChln = p.PartsChln;
+            var purReturn = p.PurReturn; var saleReturn = p.SaleReturn; var saleChln = p.SaleChln; var balQty = p.BalQty; var balAmnt = p.BalAmnt;
+            var qtyReqd = p.QtyReqd; var minOrder = p.MinOrder; var billPrice = p.BillPrice; var hsn = p.Hsn; var group = p.Group; var itemType = p.ItemType;
 
             var key = partNo.Trim().ToUpperInvariant();
             if (existing.TryGetValue(key, out var row))
@@ -315,7 +346,7 @@ public class PartUploadService : IPartUploadService
                     ItemType = itemType, SourceFileName = fileName, UploadedBy = actor,
                 };
                 _db.PartUploads.Add(newRow);
-                existing[key] = newRow; // guards against two identical PartNo rows within the same file
+                existing[key] = newRow;
                 inserted++;
             }
         }

@@ -334,7 +334,10 @@ export function PartUploadPage() {
         {importResult && (
           <p className="jcs-info-text" style={{ margin: 0, padding: '10px 12px', borderRadius: 8, background: '#ecfdf3', color: '#065f46', fontSize: 13 }}>
             Imported {importResult.totalDataRows} row{importResult.totalDataRows === 1 ? '' : 's'}:{' '}
-            {importResult.inserted} new, {importResult.updated} updated, {importResult.unchanged} unchanged (no duplicates added)
+            {importResult.inserted} new, {importResult.updated} updated, {importResult.unchanged} unchanged
+            {importResult.totalDataRows - importResult.inserted - importResult.updated - importResult.unchanged > 0
+              ? `, ${importResult.totalDataRows - importResult.inserted - importResult.updated - importResult.unchanged} repeated Part_No row(s) merged into one (Bal Qty added together)`
+              : ' (no duplicate part numbers in the file)'}
             {importResult.skippedBlank > 0 ? `, ${importResult.skippedBlank} blank row(s) skipped` : ''}.
             {importResult.warnings.length > 0 && (
               <> {importResult.warnings.map((w, i) => <span key={i}> {w}</span>)}</>

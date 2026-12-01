@@ -391,6 +391,14 @@ export interface JobCardListRow {
   model: string | null
   regNo: string | null
   chassisNo: string | null
+  /** 2026-12-01: the job card's Repair Bill (Billed one, else the latest) - null when it has none yet. Amounts include tax. */
+  billNumber: string | null
+  billStatus: string | null
+  partsAmount: number | null
+  labourAmount: number | null
+  totalAmount: number | null
+  parts: string | null
+  labour: string | null
 }
 export interface JobCardList {
   generatedAt: string
@@ -403,11 +411,12 @@ export interface JobCardList {
   rows: JobCardListRow[]
 }
 
-const LIST_HEAD = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Location Code', 'Job Card No', 'Created (IST)', 'Stage', 'Status', 'Closed (IST)', 'Created By', 'Role', 'Designation', 'Customer', 'Mobile', 'Model', 'Chassis No', 'Reg No']
+const LIST_HEAD = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Location Code', 'Job Card No', 'Created (IST)', 'Stage', 'Status', 'Closed (IST)', 'Created By', 'Role', 'Designation', 'Customer', 'Mobile', 'Model', 'Chassis No', 'Reg No', 'Repair Bill No', 'Bill Status', 'Parts Amount', 'Labour Amount', 'Total Amount', 'Parts Added', 'Labour Added']
 const listRows = (l: JobCardList, limit?: number): (string | number)[][] =>
   (limit ? l.rows.slice(0, limit) : l.rows).map((j, i) => [
     i + 1, j.dealerName, j.dealerCode ?? '-', j.locationName ?? '-', j.locationCode ?? '-', j.jobCardNumber, fmtDateTime(j.createdAt), j.stage ?? '-', j.status,
     fmtDateTime(j.closedAt), j.createdBy, j.role, j.designation ?? '-', j.customerName ?? '-', j.customerMobile ?? '-', j.model ?? '-', j.chassisNo ?? '-', j.regNo ?? '-',
+    j.billNumber ?? '', j.billStatus ?? '', j.partsAmount ?? '', j.labourAmount ?? '', j.totalAmount ?? '', j.parts ?? '', j.labour ?? '',
   ])
 
 /** Excel: "Job Cards" sheet (one row per job card, dealer + work location first) plus the dealer-wise counts when the summary is at hand. */
@@ -422,7 +431,7 @@ export function exportJobCardListExcel(l: JobCardList, stageLabel: string, summa
     [],
     LIST_HEAD,
     ...listRows(l),
-  ], [6, 40, 12, 40, 14, 24, 18, 22, 14, 18, 24, 18, 18, 28, 14, 30, 22, 16])
+  ], [6, 40, 12, 40, 14, 24, 18, 22, 14, 18, 24, 18, 18, 28, 14, 30, 22, 16, 26, 12, 14, 14, 14, 70, 60])
   if (summary) {
     addSheet(wb, 'Dealer Summary', [SUMMARY_HEAD, ...summaryRows(summary), summaryTotalRow(summary)], [46, 12, 10, 8, 12, 18, 10, 8, 8, 11, 18, 13])
   }
@@ -438,12 +447,12 @@ export function exportJobCardListPdf(l: JobCardList, stageLabel: string): void {
     doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(120)
       .text(`Showing the latest ${shown} job cards - the Excel download has the full list.`, 14, 35)
   }
-  // Customer mobile, model and role are left out of the PDF to keep it readable; they are in the Excel.
-  const keep = [0, 1, 3, 5, 6, 7, 8, 10, 12, 13, 16, 17]
+  // Customer mobile, model, the parts / labour lists and the bill split are left out of the PDF to keep it readable (only Total Amount is kept); they are in the Excel.
+  const keep = [0, 1, 3, 5, 6, 7, 8, 10, 12, 13, 16, 17, 22]
   autoTable(doc, {
     ...tableBase, startY: 38, styles: { fontSize: 7, cellPadding: 1.4 },
     head: [keep.map((i) => LIST_HEAD[i])],
-    body: listRows(l, PDF_JOB_ROW_CAP).map((row) => keep.map((i) => String(row[i]))),
+    body: listRows(l, PDF_JOB_ROW_CAP).map((row) => keep.map((i) => (i === 22 && typeof row[i] === 'number' ? (row[i] as number).toFixed(2) : String(row[i])))),
   })
   pdfPageNumbers(doc)
   doc.save(`JobCards_${safeFile(stageLabel) || 'Report'}_${stamp(l.generatedAt)}.pdf`)

@@ -420,6 +420,23 @@ public class DealerStageReportController : ControllerBase
             return locNames.TryGetValue(v, out var n) && !n.Equals(v, StringComparison.OrdinalIgnoreCase) ? n : v;
         }
 
+        // 2026-12-01 ("show the amount and the items / labour added"): each job card's Repair Bill - the Billed one when there is one, else the latest - with its amounts and the parts and labour lines added.
+        // Amounts are the bill's own line totals (tax included, the invoice's Net Amount column); Total Amount is the bill total after any bill-level discount. A job card with no Repair Bill yet has blanks.
+        var billByJob = new Dictionary<Guid, BillSummary>();
+        foreach (var chunk in picked.Take(MaxJobListRows).Select(x => x.J.Id).Chunk(1000))
+        {
+            var bills = await _db.RepairBillDocs.AsNoTracking().Include(b => b.Items)
+                .Where(b => !b.IsDeleted && b.JobCardId != null && chunk.Contains(b.JobCardId.Value)).ToListAsync();
+            foreach (var g in bills.GroupBy(b => b.JobCardId!.Value))
+            {
+                var b = g.OrderByDescending(x => x.Status == RepairBillDocStatus.Billed).ThenByDescending(x => x.CreatedAt).First();
+                var parts = b.Items.Where(i => i.ItemType == RepairBillDocItemType.Part).ToList();
+                var labour = b.Items.Where(i => i.ItemType == RepairBillDocItemType.Labour).ToList();
+                string Join(List<RepairBillDocItem> l) { var t = string.Join("; ", l.Select(i => $"{i.ItemCode} - {i.ItemDescription} x{i.Qty:0.##} = {i.TotalAmount:0.00}")); return t.Length > 30000 ? t[..30000] + " ..." : t; }
+                billByJob[g.Key] = new BillSummary(b.BillNumber, b.Status.ToString(), parts.Sum(i => i.TotalAmount), labour.Sum(i => i.TotalAmount), b.TotalAmount, Join(parts), Join(labour));
+            }
+        }
+
         var rows = picked.Take(MaxJobListRows).Select(x =>
         {
             var j = x.J;
@@ -430,8 +447,10 @@ public class DealerStageReportController : ControllerBase
             var code = string.IsNullOrWhiteSpace(j.LocCode) ? null : j.LocCode.Trim();
             // the saved location NAME wins; else the name of the saved CODE from the ERP-synced list; else the code itself
             var name = !string.IsNullOrWhiteSpace(j.LocName) ? j.LocName.Trim() : Pretty(code);
+            billByJob.TryGetValue(j.Id, out var bl);
             return new JobListRow(j.Id, j.JobCardNumber, d.Name, d.Code, code, name, j.CreatedAt, j.ClosedAt, j.Status.ToString(), j.StageLabel, x.Bucket,
-                createdBy, role, designation, j.CustomerName, j.CustomerMobile, j.Model, j.RegNo, j.ChassisNo);
+                createdBy, role, designation, j.CustomerName, j.CustomerMobile, j.Model, j.RegNo, j.ChassisNo,
+                bl?.BillNumber, bl?.BillStatus, bl?.PartsAmount, bl?.LabourAmount, bl?.TotalAmount, bl?.Parts, bl?.Labour);
         }).ToList();
 
         return Ok(new
@@ -585,6 +604,8 @@ public class DealerStageReportController : ControllerBase
     private sealed record RoleRow(string Role, int Users, int Created, int Open, int InProgress, int ReadyForDelivery, int Invoiced, int Closed, int Other, int NotClosed, List<PersonRow> People);
     private sealed record DocItemRow(string? Code, string? Description, string? ItemType, decimal Qty, decimal Rate, decimal Amount);
     private sealed record DocRow(Guid Id, string Number, DateOnly Date, string Status, string? Party, string? RegNo, string? ChassisNo, string? Location, string? Type, string? JobNo, int ItemCount, decimal TotalAmount, string? PreparedBy, List<DocItemRow> Items);
-    private sealed record JobListRow(Guid Id, string JobCardNumber, string DealerName, string? DealerCode, string? LocationCode, string? LocationName, DateTime CreatedAt, DateTime? ClosedAt, string Status, string? Stage, string Bucket, string CreatedBy, string Role, string? Designation, string? CustomerName, string? CustomerMobile, string? Model, string? RegNo, string? ChassisNo);
+    private sealed record JobListRow(Guid Id, string JobCardNumber, string DealerName, string? DealerCode, string? LocationCode, string? LocationName, DateTime CreatedAt, DateTime? ClosedAt, string Status, string? Stage, string Bucket, string CreatedBy, string Role, string? Designation, string? CustomerName, string? CustomerMobile, string? Model, string? RegNo, string? ChassisNo,
+        string? BillNumber, string? BillStatus, decimal? PartsAmount, decimal? LabourAmount, decimal? TotalAmount, string? Parts, string? Labour);
+    private sealed record BillSummary(string BillNumber, string BillStatus, decimal PartsAmount, decimal LabourAmount, decimal TotalAmount, string Parts, string Labour);
     private sealed record JobRow(Guid Id, string JobCardNumber, DateTime CreatedAt, string Status, string? Stage, string Bucket, DateTime? ClosedAt, Guid? CreatedById, string CreatedBy, string Role, string? RegNo, string? ChassisNo, string? CustomerName, string? Location);
 }
