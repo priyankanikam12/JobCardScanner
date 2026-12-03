@@ -48,6 +48,8 @@ public class JobCardScannerDbContext : DbContext
     // 2026-09-21 "Part Upload" tab - see Models/PartUploads.cs's doc comment. JobCardScannerDb-
     // native, same as RepairBillDocs/MaterialTransferDocs above.
     public DbSet<PartUpload> PartUploads => Set<PartUpload>();
+    // 2026-12-03 Stock Report history - see Models/PartUploadHistory.cs
+    public DbSet<PartUploadHistory> PartUploadHistories => Set<PartUploadHistory>();
 
     // 2026-09-29 (SECTION 155) - "sidebar menu acces provide page" - see
     // Models/MenuAccessOverride.cs's own doc comment.
@@ -328,6 +330,12 @@ public class JobCardScannerDbContext : DbContext
         {
             e.HasIndex(x => new { x.DealerId, x.LocationCode, x.PartNo }).IsUnique();
             e.HasOne(x => x.Dealer).WithMany().HasForeignKey(x => x.DealerId);
+        });
+
+        // ----- PartUploadHistory (2026-12-03, see Models/PartUploadHistory.cs) -----
+        b.Entity<PartUploadHistory>(e =>
+        {
+            e.HasIndex(x => new { x.DealerId, x.LocationCode, x.PartNo, x.ChangedAt });
         });
 
         // ----- MenuAccessOverride (2026-09-29, SECTION 155, see Models/MenuAccessOverride.cs) -----

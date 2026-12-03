@@ -239,6 +239,8 @@ public class PartUploadImportForm
     public IFormFile? File { get; set; }
     public string? LocationCode { get; set; }
     public DateOnly? ReportDate { get; set; }
+    /// <summary>2026-12-03: only read for CorporateAdmin / SystemAdmin (they have no dealer of their own) - the dealer the stock report is uploaded FOR. A dealer-side login's own dealer is always used instead; this is ignored.</summary>
+    public Guid? DealerId { get; set; }
 }
 
 /// <summary>PUT /api/part-uploads/{id} body (the grid's own Edit button) - mirrors

@@ -34,8 +34,8 @@ public interface IPartUploadService
 {
     Task<IReadOnlyList<PartUpload>> GetAsync(Guid dealerId, string? locationCode, string? search, CancellationToken ct = default, IReadOnlyList<string>? allowedLocations = null, DateOnly? dateFrom = null, DateOnly? dateTo = null);
     Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default);
-    Task<PartUpload?> UpdateAsync(Guid id, Guid dealerId, PartUploadUpdate update, CancellationToken ct = default);
-    Task<bool> DeleteAsync(Guid id, Guid dealerId, CancellationToken ct = default);
+    Task<PartUpload?> UpdateAsync(Guid id, Guid dealerId, PartUploadUpdate update, CancellationToken ct = default, string? actor = null);
+    Task<bool> DeleteAsync(Guid id, Guid dealerId, CancellationToken ct = default, string? actor = null);
 }
 
 public class PartUploadService : IPartUploadService
@@ -141,10 +141,11 @@ public class PartUploadService : IPartUploadService
             row.MtTransferQty = totals.TryGetValue((row.PartNo, row.LocationCode), out var qty) ? qty : 0m;
     }
 
-    public async Task<PartUpload?> UpdateAsync(Guid id, Guid dealerId, PartUploadUpdate u, CancellationToken ct = default)
+    public async Task<PartUpload?> UpdateAsync(Guid id, Guid dealerId, PartUploadUpdate u, CancellationToken ct = default, string? actor = null)
     {
         var row = await _db.PartUploads.FirstOrDefaultAsync(p => p.Id == id && p.DealerId == dealerId, ct);
         if (row is null) return null;
+        var balBefore = row.BalQty;   // 2026-12-03 stock history
         row.Description = u.Description;
         row.BalQty = u.BalQty;
         row.BalAmnt = u.BalAmnt;
@@ -155,14 +156,16 @@ public class PartUploadService : IPartUploadService
         row.GroupName = u.GroupName;
         row.ItemType = u.ItemType;
         row.UpdatedAt = DateTime.UtcNow;
+        await PartStockHistory.RecordAsync(_db, dealerId, row.LocationCode, row.PartNo, balBefore, row.BalQty, "Edit", actor, "Stock Report page", ct);
         await _db.SaveChangesAsync(ct);
         return row;
     }
 
-    public async Task<bool> DeleteAsync(Guid id, Guid dealerId, CancellationToken ct = default)
+    public async Task<bool> DeleteAsync(Guid id, Guid dealerId, CancellationToken ct = default, string? actor = null)
     {
         var row = await _db.PartUploads.FirstOrDefaultAsync(p => p.Id == id && p.DealerId == dealerId, ct);
         if (row is null) return false;
+        await PartStockHistory.RecordAsync(_db, dealerId, row.LocationCode, row.PartNo, row.BalQty, 0m, "Deleted", actor, "Stock Report page", ct);
         _db.PartUploads.Remove(row);
         await _db.SaveChangesAsync(ct);
         return true;
@@ -331,12 +334,14 @@ public class PartUploadService : IPartUploadService
                     || row.ItemType != itemType || row.ReportDate != reportDate;
                 if (!changed) { unchanged++; continue; }
 
+                var balBefore = row.BalQty;   // 2026-12-03 stock history: the quantity this upload replaces
                 row.Description = desc; row.OpenBal = openBal; row.Purchase = purchase; row.Receipt = receipt;
                 row.PPurChln = pPurChln; row.Total = totalCol; row.Sale = sale; row.BrIss = brIss; row.MtrlIss = mtrlIss;
                 row.StAdj = stAdj; row.PartsChln = partsChln; row.PurReturn = purReturn; row.SaleReturn = saleReturn;
                 row.SaleChln = saleChln; row.BalQty = balQty; row.BalAmnt = balAmnt; row.QtyReqd = qtyReqd;
                 row.MinOrder = minOrder; row.BillPrice = billPrice; row.HsnSacCode = hsn; row.GroupName = group; row.ItemType = itemType;
                 row.ReportDate = reportDate; row.SourceFileName = fileName; row.UploadedBy = actor; row.UpdatedAt = DateTime.UtcNow;
+                await PartStockHistory.RecordAsync(_db, dealerId, locationCode, row.PartNo, balBefore, balQty, "Excel upload", actor, fileName, ct);
                 updated++;
             }
             else
@@ -352,6 +357,7 @@ public class PartUploadService : IPartUploadService
                     ItemType = itemType, SourceFileName = fileName, UploadedBy = actor,
                 };
                 _db.PartUploads.Add(newRow);
+                await PartStockHistory.RecordAsync(_db, dealerId, locationCode, partNo, null, balQty, "Excel upload (new part)", actor, fileName, ct);
                 existing[key] = newRow;
                 inserted++;
             }

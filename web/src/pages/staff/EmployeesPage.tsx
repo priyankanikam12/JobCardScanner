@@ -70,6 +70,8 @@ interface StaffUser {
   dateOfJoining?: string | null
   designation?: string | null
   workLocationCodes: string[]
+  /** 'Local' (Dealer / Workshop Login - has a password here) or 'AzureAd' (Microsoft sign-in - no password here). */
+  authType?: string
 }
 
 /** One workshop location in the Work Area list - answered by GET /api/dealer-locations (synced from the ERP) or, as a fallback, GET /api/bapl-dms/workshops. */
@@ -146,6 +148,8 @@ export function EmployeesPage() {
   const [employeeWorkshopsLoading, setEmployeeWorkshopsLoading] = useState(false)
   const [locSearch, setLocSearch] = useState('')
   const [employeeError, setEmployeeError] = useState<string | null>(null)
+  // 2026-12-03 ("A password can only be set for local users" shown after typing one): the login being edited, so the Password box can say up front that a Microsoft sign-in account has none.
+  const [editingAuthType, setEditingAuthType] = useState<string | null>(null)
   const [employeeBusy, setEmployeeBusy] = useState(false)
   // 2026-10-03 ("then open this atrractive page", matching TechnicianEmployeesPage.tsx) - drives
   // the Add/Edit modal below. Opening it fresh (the header button) resets the form first;
@@ -256,7 +260,7 @@ export function EmployeesPage() {
     if (isCorporateOrSystem) setWorkDealerId('')
     setShowModal(true)
   }
-  const resetEmployeeForm = () => { setEmployeeForm(emptyEmployeeForm); setLocSearch(''); setEmployeeError(null) }
+  const resetEmployeeForm = () => { setEmployeeForm(emptyEmployeeForm); setLocSearch(''); setEmployeeError(null); setEditingAuthType(null) }
   const closeModal = () => { setShowModal(false); resetEmployeeForm() }
 
   const editEmployee = (u: StaffUser) => {
@@ -278,6 +282,7 @@ export function EmployeesPage() {
     if (isCorporateOrSystem) setWorkDealerId(u.dealerId || dealerIdForLocationCodes(u.workLocationCodes))
     setLocSearch('')
     setEmployeeError(null)
+    setEditingAuthType(u.authType ?? null)
     setShowModal(true)
   }
 
@@ -672,7 +677,12 @@ export function EmployeesPage() {
                 <div className="field">
                   <label>Password{employeeForm.id ? ' (leave blank to keep unchanged)' : ''}</label>
                   {/* autoComplete="new-password": stops the browser filling the signed-in user's own saved password in here */}
-                  <input type="password" name="employee-new-password" autoComplete="new-password" value={employeeForm.password} onChange={(e) => setEmployeeForm({ ...employeeForm, password: e.target.value })} />
+                  <input type="password" name="employee-new-password" autoComplete="new-password" value={employeeForm.password} onChange={(e) => setEmployeeForm({ ...employeeForm, password: e.target.value })}
+                    disabled={!!employeeForm.id && !!editingAuthType && editingAuthType !== 'Local'}
+                    placeholder={!!employeeForm.id && !!editingAuthType && editingAuthType !== 'Local' ? 'Microsoft sign-in account - no password here' : undefined} />
+                  {!!employeeForm.id && !!editingAuthType && editingAuthType !== 'Local' && (
+                    <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>This login signs in with Microsoft, so it has no password in this app. For a dealer's own login, open that dealer's Dealer Admin (a local login) instead.</p>
+                  )}
                 </div>
               </div>
 

@@ -10,6 +10,18 @@ import { exportReportToExcel, exportReportToPdf, type ReportColumn } from '../..
 import { usePagination } from '../../lib/usePagination'
 import './BillPages.css'
 
+// 2026-12-03 stock history - GET /api/part-uploads/{id}/history (see PartUploadController.History)
+interface PartStockHistoryRow {
+  id: string
+  changedAt: string
+  changeType: string
+  previousBalQty: number | null
+  newBalQty: number | null
+  changedBy: string | null
+  reference: string | null
+}
+interface PartStockHistoryData { available: boolean; currentBalQty: number | null; rows: PartStockHistoryRow[] }
+
 /**
  * "Part Upload" sidebar tab (2026-09-21: "new tab add Part Upload using this excel create table
  * and functionality to upload using this excel file for upload" - referring to the attached
@@ -159,7 +171,8 @@ export function PartUploadPage() {
   const [importResult, setImportResult] = useState<PartUploadImportResult | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const canUpload = !!uploadLocation && !!uploadDate
+  // 2026-12-03: a head-office login (CorporateAdmin / SystemAdmin) must also pick the Dealer the report is for.
+  const canUpload = !!uploadLocation && !!uploadDate && (!isOrgWide || !!filterDealerId)
 
   const load = () => {
     setLoading(true)
@@ -197,6 +210,7 @@ export function PartUploadPage() {
     form.append('File', file)
     form.append('LocationCode', uploadLocation)
     form.append('ReportDate', uploadDate)
+    if (isOrgWide) form.append('DealerId', filterDealerId)
     staffApi
       .post<PartUploadImportResult>('/api/part-uploads/import', form, { headers: { 'Content-Type': 'multipart/form-data' } })
       .then((res) => {
@@ -221,6 +235,18 @@ export function PartUploadPage() {
 
   // ---------------- Edit card ----------------
   const [editing, setEditing] = useState<PartUpload | null>(null)
+  // 2026-12-03 ("keep a history: on which day the stock was updated, how much was left before and now"): the History button on each row opens every recorded change of that part's Bal Qty.
+  const [historyFor, setHistoryFor] = useState<PartUpload | null>(null)
+  const [historyData, setHistoryData] = useState<PartStockHistoryData | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const openHistory = (r: PartUpload) => {
+    setHistoryFor(r); setHistoryData(null); setHistoryError(null); setHistoryLoading(true)
+    staffApi.get<PartStockHistoryData>(`/api/part-uploads/${r.id}/history`)
+      .then(({ data }) => setHistoryData(data))
+      .catch((err) => setHistoryError(err?.response?.data?.message ?? 'Could not load the history.'))
+      .finally(() => setHistoryLoading(false))
+  }
   const [savingEdit, setSavingEdit] = useState(false)
   const saveEdit = () => {
     if (!editing) return
@@ -286,23 +312,33 @@ export function PartUploadPage() {
         <div className="card">
           <p className="muted" style={{ margin: 0 }}>
             Showing the uploaded stock of <strong>{filterDealerId ? dealerOptions.find((d) => d.id === filterDealerId)?.name ?? 'the selected dealer' : 'every dealer'}</strong>.
-            Pick a dealer below to narrow it down. Uploading and editing stock is done from a dealer login - this view is read-only.
+            Pick a dealer below to narrow it down. To upload a stock report, pick the Dealer, Location and Date in the Upload card; editing and deleting rows is still done from the dealer's own login.
           </p>
         </div>
       )}
 
-      {!isOrgWide && (
       <div className="card">
         <h3>Upload Excel</h3>
         <div className="form-row">
+          {isOrgWide && (
+            <div className="field">
+              <label>Dealer *</label>
+              <select value={filterDealerId} onChange={(e) => { setFilterDealerId(e.target.value); setFilterLocation(''); setUploadLocation('') }} disabled={importing}>
+                <option value="">— select dealer —</option>
+                {dealerOptions.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="field">
             <label>Date *</label>
             <input type="date" value={uploadDate} onChange={(e) => setUploadDate(e.target.value)} disabled={importing} />
           </div>
           <div className="field">
             <label>Location *</label>
-            {workshops.length > 0 ? (
-              <select value={uploadLocation} onChange={(e) => setUploadLocation(e.target.value)} disabled={importing}>
+            {workshops.length > 0 || isOrgWide ? (
+              <select value={uploadLocation} onChange={(e) => setUploadLocation(e.target.value)} disabled={importing || (isOrgWide && !filterDealerId)}>
                 <option value="">— select —</option>
                 {workshops.map((w) => (
                   <option key={w.locCode} value={w.locCode}>{w.locName} ({w.locCode})</option>
@@ -324,11 +360,11 @@ export function PartUploadPage() {
                 e.target.value = ''
               }}
               disabled={importing || !canUpload}
-              title={!canUpload ? 'Select Date and Location first' : undefined}
+              title={!canUpload ? `Select ${isOrgWide ? 'Dealer, ' : ''}Date and Location first` : undefined}
             />
           </div>
         </div>
-        {!canUpload && <p className="muted" style={{ marginTop: 4 }}>Select Date and Location above to enable the file upload.</p>}
+        {!canUpload && <p className="muted" style={{ marginTop: 4 }}>Select {isOrgWide ? 'Dealer, ' : ''}Date and Location above to enable the file upload.</p>}
         {importing && <p className="muted">Importing…</p>}
         {importError && <p className="error-text">{importError}</p>}
         {importResult && (
@@ -345,7 +381,6 @@ export function PartUploadPage() {
           </p>
         )}
       </div>
-      )}
 
       {/* ---------------- Edit card ---------------- */}
       {editing && !isOrgWide && (
@@ -372,7 +407,7 @@ export function PartUploadPage() {
         {isOrgWide && (
           <select
             value={filterDealerId}
-            onChange={(e) => { setFilterDealerId(e.target.value); setFilterLocation('') }}
+            onChange={(e) => { setFilterDealerId(e.target.value); setFilterLocation(''); setUploadLocation('') }}
             style={{ maxWidth: 280 }}
             title="Dealer"
           >
@@ -458,6 +493,7 @@ export function PartUploadPage() {
                   <td className="text-end">₹{fmtNum(r.billPrice)}</td>
                   <td>{locName(r.locationCode)}</td>
                   <td onClick={(e) => e.stopPropagation()}>
+                    <button className="btn btn-sm" onClick={() => openHistory(r)} title="Date, previous and new stock of this part">History</button>{' '}
                     {!isOrgWide && (
                       <>
                         <button className="btn btn-sm" onClick={() => setEditing(r)}>Edit</button>{' '}
@@ -479,6 +515,41 @@ export function PartUploadPage() {
         </div>
         <Pagination page={page} pageCount={pageCount} total={total} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} />
       </div>
+
+      {historyFor && (
+        <RecordDetailModal
+          title={`Stock history - ${historyFor.partNo}`}
+          subtitle={locName(historyFor.locationCode)}
+          onClose={() => setHistoryFor(null)}
+          fields={[
+            { label: 'Part No', value: historyFor.partNo },
+            { label: 'Location', value: locName(historyFor.locationCode) },
+            { label: 'Bal Qty now', value: fmtNum(historyData?.currentBalQty ?? historyFor.balQty) },
+          ]}
+          itemsTitle="Stock changes (newest first)"
+          itemColumns={['Date & time (IST)', 'What happened', 'Previous qty', 'New qty', 'Change', 'By', 'Reference']}
+          itemRows={historyData && historyData.available && historyData.rows.length > 0
+            ? historyData.rows.map((h) => {
+                const diff = (h.newBalQty ?? 0) - (h.previousBalQty ?? 0)
+                return [
+                  new Date(h.changedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+                  h.changeType,
+                  fmtNum(h.previousBalQty),
+                  fmtNum(h.newBalQty),
+                  <span key={h.id} style={{ fontWeight: 600, color: diff < 0 ? '#b91c1c' : '#15803d' }}>{diff > 0 ? '+' : ''}{fmtNum(diff)}</span>,
+                  h.changedBy ?? '—',
+                  h.reference ?? '—',
+                ]
+              })
+            : [[
+                historyLoading ? 'Loading…'
+                  : historyError ?? (historyData && !historyData.available
+                    ? 'History is not switched on yet - the database script (2026-12-03_part_upload_history.sql) has not been run.'
+                    : 'No stock change recorded yet - history starts from the day this feature went live.'),
+                '', '', '', '', '', '',
+              ]]}
+        />
+      )}
 
       {viewing && (
         <RecordDetailModal

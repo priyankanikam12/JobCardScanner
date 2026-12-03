@@ -177,14 +177,36 @@ public class PartUploadController : ControllerBase
     [Authorize(Policy = Policies.PartsUserUp)]
     public async Task<IActionResult> Import([FromForm] PartUploadImportForm form)
     {
-        if (_currentUser.DealerId is not { } dealerId)
-            return BadRequest(new { message = "Your login isn't linked to a dealer - Part Upload is scoped per dealer." });
         if (string.IsNullOrWhiteSpace(form.LocationCode))
             return BadRequest(new { message = "Location is required - pick it before uploading." });
         if (form.ReportDate is null)
             return BadRequest(new { message = "Date is required - pick it before uploading." });
         if (form.File is null || form.File.Length == 0)
             return BadRequest(new { message = "An Excel file is required." });
+
+        // 2026-12-03 ("SystemAdmin / CorporateAdmin also have access to upload the report"): a dealer-side login always uploads for ITS OWN dealer (the form's DealerId is ignored for it). A
+        // CorporateAdmin / SystemAdmin has no dealer, so it must name one - and the location has to be one of THAT dealer's (DealerLocations), so a report can never land on the wrong dealer.
+        Guid dealerId;
+        if (_currentUser.DealerId is { } ownDealerId)
+        {
+            dealerId = ownDealerId;
+        }
+        else if (IsOrgWideRole)
+        {
+            if (form.DealerId is not { } chosenDealerId)
+                return BadRequest(new { message = "Pick the dealer this stock report belongs to." });
+            dealerId = chosenDealerId;
+            if (!await _db.Dealers.AsNoTracking().AnyAsync(d => d.Id == dealerId, HttpContext.RequestAborted))
+                return BadRequest(new { message = "That dealer does not exist." });
+            var locationCode = form.LocationCode!.Trim();
+            var locationBelongs = await _db.DealerLocations.AsNoTracking().AnyAsync(l => l.DealerId == dealerId && l.LocationCode == locationCode, HttpContext.RequestAborted);
+            if (!locationBelongs)
+                return BadRequest(new { message = "That location does not belong to the chosen dealer." });
+        }
+        else
+        {
+            return BadRequest(new { message = "Your login isn't linked to a dealer - Part Upload is scoped per dealer." });
+        }
 
         try
         {
@@ -219,7 +241,7 @@ public class PartUploadController : ControllerBase
         var update = new PartUploadUpdate(
             request.Description, request.BalQty, request.BalAmnt, request.BillPrice,
             request.QtyReqd, request.MinOrder, request.HsnSacCode, request.GroupName, request.ItemType);
-        var row = await _partUploads.UpdateAsync(id, dealerId, update, HttpContext.RequestAborted);
+        var row = await _partUploads.UpdateAsync(id, dealerId, update, HttpContext.RequestAborted, _currentUser.UserName);
         return row is null ? NotFound(new { message = "That row no longer exists." }) : Ok(row);
     }
 
@@ -233,7 +255,43 @@ public class PartUploadController : ControllerBase
         if (_currentUser.DealerId is not { } dealerId)
             return BadRequest(new { message = "Your login isn't linked to a dealer - Part Upload is scoped per dealer." });
 
-        var deleted = await _partUploads.DeleteAsync(id, dealerId, HttpContext.RequestAborted);
+        var deleted = await _partUploads.DeleteAsync(id, dealerId, HttpContext.RequestAborted, _currentUser.UserName);
         return deleted ? NoContent() : NotFound(new { message = "That row no longer exists." });
+    }
+
+    /// <summary>
+    /// 2026-12-03 ("keep a history of the stock: on which day it was updated, how much was left before and now"): GET /api/part-uploads/{id}/history - every recorded change of this part's Bal Qty at
+    /// its location, newest first (the last 500). Same visibility as the Stock Report list: a dealer-side login sees its own dealer's rows, limited to its Work Area when it has one;
+    /// CorporateAdmin / SystemAdmin see any. History is recorded from the day sql/2026-12-03_part_upload_history.sql was run and this was deployed. Read-only.
+    /// </summary>
+    [HttpGet("{id:guid}/history")]
+    [Authorize(Policy = Policies.Staff)]
+    public async Task<IActionResult> History(Guid id)
+    {
+        var ct = HttpContext.RequestAborted;
+        var part = await _db.PartUploads.AsNoTracking().Where(p => p.Id == id)
+            .Select(p => new { p.DealerId, p.LocationCode, p.PartNo, p.BalQty }).FirstOrDefaultAsync(ct);
+        if (part is null) return NotFound(new { message = "That row no longer exists." });
+        if (!IsOrgWideRole)
+        {
+            if (_currentUser.DealerId != part.DealerId) return NotFound(new { message = "That row no longer exists." });
+            var allowed = _currentUser.WorkLocationCodes;
+            if (allowed is { Count: > 0 } && !allowed.Contains(part.LocationCode, StringComparer.OrdinalIgnoreCase))
+                return NotFound(new { message = "That row no longer exists." });
+        }
+
+        if (!await PartStockHistory.IsReadyAsync(_db, ct))
+            return Ok(new { available = false, currentBalQty = part.BalQty, rows = Array.Empty<object>() });
+
+        var list = await _db.PartUploadHistories.AsNoTracking()
+            .Where(h => h.DealerId == part.DealerId && h.LocationCode == part.LocationCode && h.PartNo == part.PartNo)
+            .OrderByDescending(h => h.ChangedAt).Take(500).ToListAsync(ct);
+        var rows = list.Select(h => new
+        {
+            h.Id,
+            changedAt = DateTime.SpecifyKind(h.ChangedAt, DateTimeKind.Utc),   // stored in UTC: the "Z" lets the browser show it in local (IST) time
+            h.ChangeType, h.PreviousBalQty, h.NewBalQty, h.ChangedBy, h.Reference,
+        });
+        return Ok(new { available = true, currentBalQty = part.BalQty, rows });
     }
 }

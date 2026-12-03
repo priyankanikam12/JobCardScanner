@@ -444,7 +444,12 @@ public class MaterialTransferDocsController : ControllerBase
                 if (string.IsNullOrWhiteSpace(oldIt.ItemCode)) continue;
                 var pu = await _db.PartUploads.FirstOrDefaultAsync(
                     p => p.DealerId == dealerId && p.LocationCode == doc.Location && p.PartNo == oldIt.ItemCode, HttpContext.RequestAborted);
-                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + (decimal)oldIt.Qty;
+                if (pu is not null)
+                {
+                    var balBefore = pu.BalQty;   // 2026-12-03 stock history
+                    pu.BalQty = (pu.BalQty ?? 0) + (decimal)oldIt.Qty;
+                    await PartStockHistory.RecordAsync(_db, pu.DealerId, pu.LocationCode, pu.PartNo, balBefore, pu.BalQty, "Material Transfer edited (old qty returned)", _currentUser.UserName, $"MT {doc.TransferNumber}", HttpContext.RequestAborted);
+                }
             }
         }
 
@@ -540,6 +545,7 @@ public class MaterialTransferDocsController : ControllerBase
                 if (requestedQty > available)
                     return $"Insufficient Part Upload stock for '{it.ItemCode}' at this location: available {available}, requested {requestedQty}.";
                 pu.BalQty = available - requestedQty;
+                await PartStockHistory.RecordAsync(_db, dealerId, pu.LocationCode, pu.PartNo, available, pu.BalQty, "Material Transfer issued", _currentUser.UserName, $"MT {doc.TransferNumber}", HttpContext.RequestAborted);   // 2026-12-03 stock history
             }
         }
 
@@ -621,7 +627,12 @@ public class MaterialTransferDocsController : ControllerBase
                 if (string.IsNullOrWhiteSpace(it.ItemCode)) continue;
                 var pu = await _db.PartUploads.FirstOrDefaultAsync(
                     p => p.DealerId == doc.DealerId && p.LocationCode == doc.Location && p.PartNo == it.ItemCode, HttpContext.RequestAborted);
-                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + (decimal)it.Qty;
+                if (pu is not null)
+                {
+                    var balBefore = pu.BalQty;   // 2026-12-03 stock history
+                    pu.BalQty = (pu.BalQty ?? 0) + (decimal)it.Qty;
+                    await PartStockHistory.RecordAsync(_db, doc.DealerId, pu.LocationCode, pu.PartNo, balBefore, pu.BalQty, "Material Transfer deleted (qty returned)", _currentUser.UserName, $"MT {doc.TransferNumber}", HttpContext.RequestAborted);
+                }
             }
         }
 
