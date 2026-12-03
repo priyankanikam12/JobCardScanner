@@ -239,6 +239,8 @@ public class PartUploadImportForm
     public IFormFile? File { get; set; }
     public string? LocationCode { get; set; }
     public DateOnly? ReportDate { get; set; }
+    /// <summary>2026-12-03: org-wide roles (SystemAdmin/CorporateAdmin) pick the dealer they upload for; dealer logins leave it empty.</summary>
+    public Guid? DealerId { get; set; }
 }
 
 /// <summary>PUT /api/part-uploads/{id} body (the grid's own Edit button) - mirrors
