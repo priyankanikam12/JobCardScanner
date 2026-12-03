@@ -457,3 +457,183 @@ export function exportJobCardListPdf(l: JobCardList, stageLabel: string): void {
   pdfPageNumbers(doc)
   doc.save(`JobCards_${safeFile(stageLabel) || 'Report'}_${stamp(l.generatedAt)}.pdf`)
 }
+
+// ---------------------------------------------------------------------------------------------
+// 2026-12-03 - item-line detail of the Material Transfers / Repair Bills cards (GET /api/dashboard/dealer-stage-report/doc-lines):
+// "download the whole report in detail - JC, item, labour, qty, MRP, rate, all columns" so it can be shared with the other DMS.
+// ---------------------------------------------------------------------------------------------
+export interface DocLine {
+  docId: string
+  docType: string
+  dealerName: string
+  dealerCode: string | null
+  location: string | null
+  docNumber: string
+  docDate: string
+  docStatus: string
+  docSubType: string | null
+  partyName: string | null
+  jobCardNo: string | null
+  regNo: string | null
+  chassisNo: string | null
+  model: string | null
+  lineNo: number
+  itemType: string
+  itemCode: string
+  itemDescription: string
+  hsn: string | null
+  issueType: string | null
+  qty: number
+  mrp: number | null
+  rate: number
+  discountType: string | null
+  discountValue: number | null
+  taxable: number | null
+  cgstPct: number | null
+  sgstPct: number | null
+  igstPct: number | null
+  cgstAmt: number | null
+  sgstAmt: number | null
+  igstAmt: number | null
+  lineTotal: number
+  docTotal: number
+  billDiscount: number | null
+  createdBy: string | null
+  createdAt: string
+  technician: string | null
+  serialNo: string | null
+  insuranceCompany: string | null
+  remarks: string | null
+}
+export interface DocLineList {
+  generatedAt: string
+  kind: 'materialTransfers' | 'repairBills'
+  dateFrom: string | null
+  dateTo: string | null
+  totalDocs: number
+  shownDocs: number
+  totalLines: number
+  truncated: boolean
+  lines: DocLine[]
+}
+
+const n2 = (v: number | null | undefined): number | string => (v === null || v === undefined ? '' : Math.round(v * 100) / 100)
+const dashed = (v: string | null | undefined): string => (v && v.trim() ? v : '-')
+
+const DOC_HEAD_MT = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Transfer No', 'Date', 'Type', 'Status', 'Party', 'Job Card No', 'Reg No', 'Chassis No', 'Model', 'Line', 'Item Type',
+  'Item Code', 'Description', 'HSN', 'Issue Type', 'Qty', 'MRP', 'Rate', 'Amount', 'Serial No', 'Technician', 'Transfer Total', 'Created By', 'Created (IST)', 'Remarks']
+const DOC_HEAD_RB = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Bill No', 'Date', 'Bill Type', 'Status', 'Party', 'Job Card No', 'Reg No', 'Chassis No', 'Model', 'Line', 'Item Type',
+  'Item Code', 'Description', 'HSN', 'Issue Type', 'Qty', 'Rate', 'Discount Type', 'Discount', 'Taxable', 'CGST %', 'SGST %', 'IGST %', 'CGST Amt', 'SGST Amt', 'IGST Amt', 'Line Total',
+  'Bill Discount', 'Bill Total', 'Insurance Company', 'Created By', 'Created (IST)', 'Remarks']
+const DOC_WIDTHS_MT = [6, 38, 12, 40, 22, 12, 10, 12, 30, 24, 14, 22, 26, 6, 9, 16, 40, 12, 12, 8, 10, 10, 12, 16, 20, 14, 22, 18, 30]
+const DOC_WIDTHS_RB = [6, 38, 12, 40, 24, 12, 14, 12, 30, 24, 14, 22, 26, 6, 9, 16, 40, 12, 12, 8, 10, 12, 10, 11, 8, 8, 8, 11, 11, 11, 12, 12, 12, 30, 22, 18, 30]
+
+const docLineRows = (l: DocLineList, limit?: number): (string | number)[][] =>
+  (limit ? l.lines.slice(0, limit) : l.lines).map((x, i) => l.kind === 'repairBills'
+    ? [i + 1, x.dealerName, dashed(x.dealerCode), dashed(x.location), x.docNumber, fmtDateOnly(x.docDate), dashed(x.docSubType), x.docStatus, dashed(x.partyName), dashed(x.jobCardNo), dashed(x.regNo),
+      dashed(x.chassisNo), dashed(x.model), x.lineNo, x.itemType, x.itemCode, x.itemDescription, dashed(x.hsn), dashed(x.issueType), n2(x.qty), n2(x.rate), dashed(x.discountType), n2(x.discountValue),
+      n2(x.taxable), n2(x.cgstPct), n2(x.sgstPct), n2(x.igstPct), n2(x.cgstAmt), n2(x.sgstAmt), n2(x.igstAmt), n2(x.lineTotal), n2(x.billDiscount), n2(x.docTotal), dashed(x.insuranceCompany),
+      dashed(x.createdBy), fmtDateTime(x.createdAt), dashed(x.remarks)]
+    : [i + 1, x.dealerName, dashed(x.dealerCode), dashed(x.location), x.docNumber, fmtDateOnly(x.docDate), dashed(x.docSubType), x.docStatus, dashed(x.partyName), dashed(x.jobCardNo), dashed(x.regNo),
+      dashed(x.chassisNo), dashed(x.model), x.lineNo, x.itemType, x.itemCode, x.itemDescription, dashed(x.hsn), dashed(x.issueType), n2(x.qty), n2(x.mrp), n2(x.rate), n2(x.lineTotal),
+      dashed(x.serialNo), dashed(x.technician), n2(x.docTotal), dashed(x.createdBy), fmtDateTime(x.createdAt), dashed(x.remarks)])
+
+/** One row per document (the line rows folded back together). */
+function docSummaryRows(l: DocLineList): (string | number)[][] {
+  const order: string[] = []
+  const byDoc = new Map<string, { first: DocLine; lines: number; partQty: number; labourLines: number }>()
+  for (const x of l.lines) {
+    let g = byDoc.get(x.docId)
+    if (!g) { g = { first: x, lines: 0, partQty: 0, labourLines: 0 }; byDoc.set(x.docId, g); order.push(x.docId) }
+    if (x.lineNo > 0) {
+      g.lines += 1
+      if (x.itemType === 'Part') g.partQty += x.qty
+      if (x.itemType === 'Labour') g.labourLines += 1
+    }
+  }
+  return order.map((id, i) => {
+    const g = byDoc.get(id)!
+    const x = g.first
+    return [i + 1, x.dealerName, dashed(x.location), x.docNumber, fmtDateOnly(x.docDate), dashed(x.docSubType), x.docStatus, dashed(x.partyName), dashed(x.jobCardNo), dashed(x.regNo), dashed(x.chassisNo),
+      g.lines, n2(g.partQty), g.labourLines, n2(x.docTotal), dashed(x.createdBy)]
+  })
+}
+const DOC_SUMMARY_HEAD = ['Sr', 'Dealer', 'Work Location', 'Document No', 'Date', 'Type', 'Status', 'Party', 'Job Card No', 'Reg No', 'Chassis No', 'Item Lines', 'Parts Qty', 'Labour Lines', 'Total', 'Created By']
+
+/** Material Transfer: net part quantity issued per dealer + location + part (Issue minus Return, cancelled transfers left out) - what stock must be reduced by in the other DMS. */
+function mtPartSummaryRows(l: DocLineList): (string | number)[][] {
+  const m = new Map<string, { x: DocLine; issue: number; ret: number; docs: Set<string>; last: string }>()
+  for (const x of l.lines) {
+    if (x.lineNo === 0 || x.itemType !== 'Part' || x.docStatus === 'Cancelled') continue
+    const key = `${x.dealerName}|${x.location ?? ''}|${x.itemCode}`
+    let g = m.get(key)
+    if (!g) { g = { x, issue: 0, ret: 0, docs: new Set(), last: x.docDate }; m.set(key, g) }
+    if (x.docSubType === 'Return') g.ret += x.qty; else g.issue += x.qty
+    g.docs.add(x.docId)
+    if (x.docDate > g.last) g.last = x.docDate
+  }
+  return [...m.values()]
+    .sort((a, b) => a.x.dealerName.localeCompare(b.x.dealerName) || (a.x.location ?? '').localeCompare(b.x.location ?? '') || a.x.itemCode.localeCompare(b.x.itemCode))
+    .map((g, i) => [i + 1, g.x.dealerName, dashed(g.x.location), g.x.itemCode, g.x.itemDescription, dashed(g.x.hsn), n2(g.issue), n2(g.ret), n2(g.issue - g.ret), g.docs.size, fmtDateOnly(g.last)])
+}
+const MT_PART_SUMMARY_HEAD = ['Sr', 'Dealer', 'Work Location', 'Item Code', 'Description', 'HSN', 'Issued Qty', 'Returned Qty', 'Net Qty Used', 'No. of Transfers', 'Last Transfer Date']
+
+/** Repair Bill: item-wise totals of the INVOICED (Billed) bills per dealer + location + item. */
+function rbItemSummaryRows(l: DocLineList): (string | number)[][] {
+  const m = new Map<string, { x: DocLine; qty: number; taxable: number; total: number; docs: Set<string> }>()
+  for (const x of l.lines) {
+    if (x.lineNo === 0 || x.docStatus !== 'Billed') continue
+    const key = `${x.dealerName}|${x.location ?? ''}|${x.itemType}|${x.itemCode}`
+    let g = m.get(key)
+    if (!g) { g = { x, qty: 0, taxable: 0, total: 0, docs: new Set() }; m.set(key, g) }
+    g.qty += x.qty; g.taxable += x.taxable ?? 0; g.total += x.lineTotal; g.docs.add(x.docId)
+  }
+  return [...m.values()]
+    .sort((a, b) => a.x.dealerName.localeCompare(b.x.dealerName) || (a.x.location ?? '').localeCompare(b.x.location ?? '') || a.x.itemType.localeCompare(b.x.itemType) || a.x.itemCode.localeCompare(b.x.itemCode))
+    .map((g, i) => [i + 1, g.x.dealerName, dashed(g.x.location), g.x.itemType, g.x.itemCode, g.x.itemDescription, dashed(g.x.hsn), n2(g.qty), n2(g.taxable), n2(g.total), g.docs.size])
+}
+const RB_ITEM_SUMMARY_HEAD = ['Sr', 'Dealer', 'Work Location', 'Item Type', 'Item Code', 'Description', 'HSN', 'Qty', 'Taxable', 'Total', 'No. of Invoices']
+
+/** Excel: "Line Items" (one row per part / labour line), "Documents" (one row per document) and a summary sheet for stock / billing reconciliation. */
+export function exportDocLinesExcel(l: DocLineList, label: string): void {
+  const isRb = l.kind === 'repairBills'
+  const wb = XLSX.utils.book_new()
+  addSheet(wb, 'Line Items', [
+    [`${label} - item lines`],
+    ['Period', periodLabel(l)],
+    ['Generated (IST)', fmtDateTime(l.generatedAt)],
+    ['Documents', `${l.shownDocs} of ${l.totalDocs}`],
+    ['Item lines', l.totalLines],
+    ...(l.truncated ? [['Limited to the latest documents; the numbers above show how many were included.']] : []),
+    isRb ? ['Amounts include tax, as on the invoice (Line Total = taxable + CGST + SGST / IGST).'] : ['Material Transfer amounts are excluding GST - the Material Transfer does not store tax.'],
+    [],
+    isRb ? DOC_HEAD_RB : DOC_HEAD_MT,
+    ...docLineRows(l),
+  ], isRb ? DOC_WIDTHS_RB : DOC_WIDTHS_MT)
+  addSheet(wb, 'Documents', [DOC_SUMMARY_HEAD, ...docSummaryRows(l)], [6, 38, 40, 24, 12, 14, 12, 30, 24, 14, 22, 10, 10, 12, 14, 22])
+  if (isRb) addSheet(wb, 'Item Summary (Invoiced)', [RB_ITEM_SUMMARY_HEAD, ...rbItemSummaryRows(l)], [6, 38, 40, 10, 16, 40, 12, 10, 12, 12, 14])
+  else addSheet(wb, 'Part Summary', [MT_PART_SUMMARY_HEAD, ...mtPartSummaryRows(l)], [6, 38, 40, 16, 40, 12, 12, 12, 12, 14, 16])
+  XLSX.writeFile(wb, `${safeFile(label) || 'Report'}_ItemLines_${stamp(l.generatedAt)}.xlsx`)
+}
+
+/** PDF (A4 landscape): a readable subset of the same rows, capped like the other PDFs - the Excel has everything. */
+export function exportDocLinesPdf(l: DocLineList, label: string): void {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+  pdfHeader(doc, `${label} - item lines`, [`Period: ${periodLabel(l)}   ·   Documents: ${l.shownDocs} of ${l.totalDocs}   ·   Item lines: ${l.totalLines}`], l.generatedAt)
+  const shown = Math.min(l.lines.length, PDF_JOB_ROW_CAP)
+  if (l.lines.length > shown) {
+    doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(120)
+      .text(`Showing the latest ${shown} item lines - the Excel download has the full list.`, 14, 35)
+  }
+  const isRb = l.kind === 'repairBills'
+  const head = isRb ? DOC_HEAD_RB : DOC_HEAD_MT
+  // Dealer, Work Location, Doc No, Date, Status, Job Card No, Item Code, Description, Qty, Rate, Line total
+  const keep = isRb ? [1, 3, 4, 5, 7, 9, 15, 16, 19, 20, 30] : [1, 3, 4, 5, 7, 9, 15, 16, 19, 21, 22]
+  autoTable(doc, {
+    ...tableBase, startY: 38, styles: { fontSize: 7, cellPadding: 1.4 },
+    head: [keep.map((i) => head[i])],
+    body: docLineRows(l, PDF_JOB_ROW_CAP).map((row) => keep.map((i) => String(row[i]))),
+  })
+  pdfPageNumbers(doc)
+  doc.save(`${safeFile(label) || 'Report'}_ItemLines_${stamp(l.generatedAt)}.pdf`)
+}

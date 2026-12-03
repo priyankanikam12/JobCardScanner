@@ -414,6 +414,8 @@ public class RepairBillDocsController : ControllerBase
         bill.UpdatedById = _currentUser.UserId;
         bill.UpdatedAt = DateTime.UtcNow;
 
+        // 2026-12-03: remember the lines this save replaces, so lines that disappear can be written to the audit log (see the RepairBillDoc.LinesRemoved entry below).
+        var oldLines = bill.Items.Select(i => new { Type = i.ItemType.ToString(), i.ItemCode, i.ItemDescription, i.Qty }).ToList();
         _db.RepairBillDocItems.RemoveRange(bill.Items);
         bill.Items.Clear();
 
@@ -442,6 +444,14 @@ public class RepairBillDocsController : ControllerBase
 
         try { await _audit.LogAsync("RepairBillDoc.Update", "RepairBillDoc", bill.Id.ToString(), new { bill.BillNumber, bill.TotalAmount }); }
         catch (Exception ex) { _logger.LogWarning(ex, "Audit entry for RepairBillDoc.Update could not be written."); }
+        try
+        {
+            var newKeys = bill.Items.Select(i => i.ItemType.ToString() + "|" + (i.ItemCode ?? "").Trim().ToUpperInvariant()).ToHashSet();
+            var removed = oldLines.Where(o => !newKeys.Contains(o.Type + "|" + (o.ItemCode ?? "").Trim().ToUpperInvariant())).ToList();
+            if (removed.Count > 0)
+                await _audit.LogAsync("RepairBillDoc.LinesRemoved", "RepairBillDoc", bill.Id.ToString(), new { bill.BillNumber, Removed = removed });
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "Audit entry for RepairBillDoc.LinesRemoved could not be written."); }
 
         return Ok(ToRow(bill));
     }
@@ -665,11 +675,44 @@ public class RepairBillDocsController : ControllerBase
     /// own "Performa created -> Billed" lifecycle in spirit without porting its BAPL-DMS-specific
     /// JobCardHeader.InvoiceNo write-back (there's no DMS job card to write back to here).</summary>
     [HttpPut("{id:guid}/status")]
-    public async Task<IActionResult> UpdateStatus(Guid id, [FromBody] RepairBillDocStatus status)
+    public async Task<IActionResult> UpdateStatus(Guid id, [FromBody] RepairBillDocStatus status, [FromQuery] string? removalReason = null)
     {
         var dealerId = _currentUser.DealerId;
         var bill = await _db.RepairBillDocs.Include(r => r.Items).FirstOrDefaultAsync(r => r.Id == id && r.DealerId == dealerId);
         if (bill is null) return NotFound();
+
+        // 2026-12-03 (invoice RB-CUS0288-2026-001582 went out without the Chassis assembly / T assembly although the job's Material Transfers had them): HARD BLOCK. A bill linked to a job
+        // cannot be saved as an Invoice while the job's non-cancelled Material Transfers issued parts that the bill carries less of (or none). The user must either Update the bill so the
+        // parts are on it, or - when leaving them off is deliberate - repeat the call with a removalReason, which is written to the audit log with the omitted parts and the user.
+        if (status == RepairBillDocStatus.Billed && bill.Status != RepairBillDocStatus.Billed && bill.JobCardId is not null)
+        {
+            var mtItems = await _db.MaterialTransferDocs.AsNoTracking()
+                .Where(m => m.DealerId == bill.DealerId && m.JobCardId == bill.JobCardId && m.Status != MaterialTransferDocStatus.Cancelled)
+                .SelectMany(m => m.Items)
+                .Where(i => i.ItemType == MaterialTransferDocItemType.Part)
+                .Select(i => new { i.ItemCode, i.ItemDescription, Qty = (double)i.Qty })
+                .ToListAsync();
+            var onBill = bill.Items.Where(i => i.ItemType == RepairBillDocItemType.Part)
+                .GroupBy(i => (i.ItemCode ?? "").Trim().ToUpperInvariant())
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.Qty));
+            var missing = mtItems
+                .GroupBy(i => (i.ItemCode ?? "").Trim().ToUpperInvariant())
+                .Where(g => g.Key.Length > 0)
+                .Select(g => new { Code = g.Key, Description = g.First().ItemDescription, TransferQty = g.Sum(x => x.Qty), BillQty = onBill.TryGetValue(g.Key, out var q) ? q : 0d })
+                .Where(x => x.BillQty + 0.0001 < x.TransferQty)
+                .ToList();
+            if (missing.Count > 0)
+            {
+                if (string.IsNullOrWhiteSpace(removalReason) || removalReason.Trim().Length < 10)
+                    return Conflict(new
+                    {
+                        code = "MT_PARTS_MISSING",
+                        message = $"{missing.Count} part(s) issued on this job's Material Transfer are not on bill {bill.BillNumber}. Open the bill and click Update to add them, or give a reason (at least 10 characters) for leaving them off.",
+                        missing,
+                    });
+                await _audit.LogAsync("RepairBillDoc.InvoicedWithoutMtParts", "RepairBillDoc", bill.Id.ToString(), new { bill.BillNumber, Reason = removalReason.Trim(), Omitted = missing });
+            }
+        }
         // 2026-10-10: since a Proforma can now be saved with no lines, an EMPTY bill must not become an Invoice - that would close the job card on a Rs 0 bill with nothing on it.
         // 2026-11-27 ("no need to add any 1 labour or part, we can direct do repair bill"): the empty-bill block that stood here is REMOVED - a bill with no Part / Labour lines can now be saved as an
         // Invoice directly (and so closes its job card), same as one with lines. Nothing else about the Invoice step changed.
@@ -729,6 +772,29 @@ public class RepairBillDocsController : ControllerBase
 
         await _db.SaveChangesAsync();
         await _audit.LogAsync("RepairBillDoc.StatusChange", "RepairBillDoc", bill.Id.ToString(), new { bill.Status });
+        return Ok(ToRow(bill));
+    }
+
+    /// <summary>PUT /api/repair-bill-docs/{id}/reopen - 2026-12-03: SystemAdmin only. Moves a Billed bill back to Proforma so it can be corrected (e.g. parts missing from the invoice) and saved as an
+    /// Invoice again. A written reason (min 10 characters) is mandatory and is audit-logged with the user. Refused when money has already been received against the bill. The linked job card
+    /// is left as it is (still Closed) - saving the corrected bill as an Invoice again simply re-applies the same close. Stock is untouched: Billed and Proforma bills both hold their stock.</summary>
+    [HttpPut("{id:guid}/reopen")]
+    [Authorize(Policy = Policies.SystemAdminOnly)]
+    public async Task<IActionResult> Reopen(Guid id, [FromBody] ReopenRepairBillRequest req)
+    {
+        if (req is null || string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Trim().Length < 10)
+            return BadRequest(new { message = "A reason of at least 10 characters is required to reopen an invoice." });
+        var bill = await _db.RepairBillDocs.Include(r => r.Items).FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted);
+        if (bill is null) return NotFound();
+        if (bill.Status != RepairBillDocStatus.Billed)
+            return BadRequest(new { message = $"Bill {bill.BillNumber} is {bill.Status} - only a Billed invoice can be reopened." });
+        if (bill.AmountReceived > 0)
+            return BadRequest(new { message = $"Bill {bill.BillNumber} already has Rs {bill.AmountReceived:0.00} received against it - reopening is blocked. Raise a credit note / supplementary invoice instead." });
+        bill.Status = RepairBillDocStatus.Performa;
+        bill.UpdatedById = _currentUser.UserId;
+        bill.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+        await _audit.LogAsync("RepairBillDoc.Reopen", "RepairBillDoc", bill.Id.ToString(), new { bill.BillNumber, Reason = req.Reason.Trim(), PreviousStatus = "Billed" });
         return Ok(ToRow(bill));
     }
 

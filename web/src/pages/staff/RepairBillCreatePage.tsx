@@ -1,4 +1,5 @@
 // web\src\pages\staff\RepairBillCreatePage.tsx
+import { saveBillAsInvoice } from '../../lib/billMissingParts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { staffApi } from '../../api/client'
@@ -601,9 +602,9 @@ export function RepairBillCreatePage() {
     if (!editingBillId || !editingBillNumber) return
     if (!window.confirm(`Save Bill ${editingBillNumber} as Invoice? This finalizes it - line items can no longer be changed afterwards.`)) return
     setConvertingId(editingBillId)
-    staffApi
-      .put(`/api/repair-bill-docs/${editingBillId}/status`, JSON.stringify('Billed'), { headers: { 'Content-Type': 'application/json' } })
-      .then(() => {
+    saveBillAsInvoice(editingBillId)
+      .then((done) => {
+        if (!done) return
         setEditingBillStatus('Billed')
         setSaveOk(`Bill ${editingBillNumber} saved as Invoice.`)
       })

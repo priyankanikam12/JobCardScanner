@@ -538,6 +538,127 @@ public class DealerStageReportController : ControllerBase
         return Ok(new { dealer, generatedAt = DateTime.UtcNow, dateFrom, dateTo, total, truncated = total > rows.Count, rows });
     }
 
+    // ------------------------------------------------------------------ item-line detail of the Material Transfer / Repair Bill cards (Download Excel / PDF)
+
+    private const int MaxDocsForExport = 20000;
+    private const int MaxDocLines = 40000;
+
+    /// <summary>
+    /// 2026-12-03 ("Material Transfers and Repair Bills cards: download the whole report in detail - JC, item, labour, qty, MRP, rate, all columns - so it can be shared with the other DMS"):
+    /// GET .../doc-lines?kind=materialTransfers|repairBills&amp;dateFrom=&amp;dateTo=&amp;dealerIds= - ONE ROW PER ITEM LINE (part or labour) of every Material Transfer / Repair Bill of the chosen
+    /// dealers (all dealers when dealerIds is empty), with the document's own details (dealer, work location, number, date, status, party, job card, vehicle, who created it, insurance) repeated on
+    /// each line. SAME rules as the card numbers: dated by the DOCUMENT's own date (TransferDate / BillDate), every status counts, only a soft-deleted Repair Bill is left out - so the number of
+    /// documents returned always equals the card. A document with no item lines still gets one row (line 0) so it is not lost. Newest first; capped at 20,000 documents / 40,000 lines
+    /// (`truncated` says so). Material Transfer lines carry no tax columns because the Material Transfer does not store GST (it shows "Total excl. GST, not persisted"). CorporateAdmin /
+    /// SystemAdmin only (the controller's policy). Read-only.
+    /// </summary>
+    [HttpGet("doc-lines")]
+    public async Task<IActionResult> DocLinesAcrossDealers([FromQuery] string? kind, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? dealerIds)
+    {
+        var isRb = string.Equals(kind, "repairBills", StringComparison.OrdinalIgnoreCase);
+        if (!isRb && !string.Equals(kind, "materialTransfers", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { message = "kind must be materialTransfers or repairBills." });
+
+        var wanted = (dealerIds ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => Guid.TryParse(s, out var g) ? g : (Guid?)null)
+            .Where(g => g.HasValue).Select(g => g!.Value)
+            .ToList();
+        var dealersQuery = _db.Dealers.AsNoTracking().AsQueryable();
+        if (wanted.Count > 0) dealersQuery = dealersQuery.Where(d => wanted.Contains(d.Id));
+        var dealers = await dealersQuery.Select(d => new { d.Id, d.Name, d.Code }).ToListAsync();
+        var dealerById = dealers.ToDictionary(d => d.Id);
+        var dealerIdList = dealerById.Keys.ToList();
+
+        var locRows = await _db.DealerLocations.AsNoTracking().Where(l => l.DealerId != null && dealerIdList.Contains(l.DealerId.Value))
+            .Select(l => new { l.LocationCode, l.LocationName }).ToListAsync();
+        var locNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in locRows)
+            if (!string.IsNullOrWhiteSpace(r.LocationCode)) locNames[r.LocationCode.Trim()] = string.IsNullOrWhiteSpace(r.LocationName) ? r.LocationCode.Trim() : r.LocationName!.Trim();
+
+        var lines = new List<DocLineRow>();
+        int totalDocs, shownDocs = 0;
+        var truncated = false;
+
+        if (isRb)
+        {
+            var q = _db.RepairBillDocs.AsNoTracking().Where(r => !r.IsDeleted && dealerIdList.Contains(r.DealerId));
+            if (dateFrom is not null) { var f = dateFrom.Value; q = q.Where(r => r.BillDate >= f); }
+            if (dateTo is not null) { var t = dateTo.Value; q = q.Where(r => r.BillDate <= t); }
+            totalDocs = await q.CountAsync();
+            var docs = await q.Include(r => r.Items).Include(r => r.JobCard).ThenInclude(j => j!.Vehicle).Include(r => r.CreatedBy)
+                .AsSplitQuery().OrderByDescending(r => r.BillDate).ThenByDescending(r => r.CreatedAt).Take(MaxDocsForExport).ToListAsync();
+            foreach (var b in docs)
+            {
+                if (lines.Count >= MaxDocLines) { truncated = true; break; }
+                shownDocs++;
+                var d = dealerById[b.DealerId];
+                var loc = ShowLocation(b.Location, b.JobCard?.BaplServiceLocation, b.JobCard?.BaplServiceLocationCode, locNames);
+                var reg = b.RegNo ?? b.JobCard?.Vehicle?.RegNo;
+                var chassis = b.ChassisNo ?? b.JobCard?.Vehicle?.Vin;
+                var model = b.JobCard?.Vehicle?.Model;
+                var n = 0;
+                foreach (var i in b.Items)
+                {
+                    n++;
+                    lines.Add(new DocLineRow(b.Id, "Repair Bill", d.Name, d.Code, loc, b.BillNumber, b.BillDate, b.Status.ToString(), b.BillType, b.PartyName, b.JobCard?.JobCardNumber, reg, chassis, model,
+                        n, i.ItemType.ToString(), i.ItemCode, i.ItemDescription, i.HsnCode, i.IssueType, (decimal)i.Qty, null, i.Rate, i.DiscountType, i.DiscountValue,
+                        i.TaxableAmount, i.CgstPct, i.SgstPct, i.IgstPct, i.CgstAmount, i.SgstAmount, i.IgstAmount, i.TotalAmount,
+                        b.TotalAmount, b.TotalDiscount, b.CreatedBy?.Name, b.CreatedAt, null, null, b.InsuranceCompanyName, b.Remarks));
+                }
+                if (n == 0)
+                    lines.Add(new DocLineRow(b.Id, "Repair Bill", d.Name, d.Code, loc, b.BillNumber, b.BillDate, b.Status.ToString(), b.BillType, b.PartyName, b.JobCard?.JobCardNumber, reg, chassis, model,
+                        0, "-", "-", "(no item lines)", null, null, 0m, null, 0m, null, null, null, null, null, null, null, null, null, 0m,
+                        b.TotalAmount, b.TotalDiscount, b.CreatedBy?.Name, b.CreatedAt, null, null, b.InsuranceCompanyName, b.Remarks));
+            }
+        }
+        else
+        {
+            var q = _db.MaterialTransferDocs.AsNoTracking().Where(m => dealerIdList.Contains(m.DealerId));
+            if (dateFrom is not null) { var f = dateFrom.Value; q = q.Where(m => m.TransferDate >= f); }
+            if (dateTo is not null) { var t = dateTo.Value; q = q.Where(m => m.TransferDate <= t); }
+            totalDocs = await q.CountAsync();
+            var docs = await q.Include(m => m.Items).Include(m => m.JobCard).ThenInclude(j => j!.Vehicle).Include(m => m.CreatedBy).Include(m => m.Technician)
+                .AsSplitQuery().OrderByDescending(m => m.TransferDate).ThenByDescending(m => m.CreatedAt).Take(MaxDocsForExport).ToListAsync();
+            foreach (var m in docs)
+            {
+                if (lines.Count >= MaxDocLines) { truncated = true; break; }
+                shownDocs++;
+                var d = dealerById[m.DealerId];
+                var loc = ShowLocation(m.Location, m.JobCard?.BaplServiceLocation, m.JobCard?.BaplServiceLocationCode, locNames);
+                var reg = m.JobCard?.Vehicle?.RegNo;
+                var chassis = m.JobCard?.Vehicle?.Vin;
+                var model = m.JobCard?.Vehicle?.Model;
+                var n = 0;
+                foreach (var i in m.Items)
+                {
+                    n++;
+                    lines.Add(new DocLineRow(m.Id, "Material Transfer", d.Name, d.Code, loc, m.TransferNumber, m.TransferDate, m.Status.ToString(), m.TransferType.ToString(), m.PartyName, m.JobCard?.JobCardNumber, reg, chassis, model,
+                        n, i.ItemType.ToString(), i.ItemCode, i.ItemDescription, i.HsnCode, i.IssueType ?? m.IssueType, (decimal)i.Qty, i.Mrp, i.Rate, null, null,
+                        null, null, null, null, null, null, null, i.Amount,
+                        m.TotalAmount, null, m.CreatedBy?.Name, m.CreatedAt, i.Technician?.Name ?? m.Technician?.Name, i.SerialNo, null, m.Remarks));
+                }
+                if (n == 0)
+                    lines.Add(new DocLineRow(m.Id, "Material Transfer", d.Name, d.Code, loc, m.TransferNumber, m.TransferDate, m.Status.ToString(), m.TransferType.ToString(), m.PartyName, m.JobCard?.JobCardNumber, reg, chassis, model,
+                        0, "-", "-", "(no item lines)", null, null, 0m, null, 0m, null, null, null, null, null, null, null, null, null, 0m,
+                        m.TotalAmount, null, m.CreatedBy?.Name, m.CreatedAt, m.Technician?.Name, null, null, m.Remarks));
+            }
+        }
+
+        return Ok(new
+        {
+            generatedAt = DateTime.UtcNow,
+            kind = isRb ? "repairBills" : "materialTransfers",
+            dateFrom,
+            dateTo,
+            totalDocs,
+            shownDocs,
+            totalLines = lines.Count,
+            truncated = truncated || totalDocs > shownDocs,
+            lines,
+        });
+    }
+
     // ------------------------------------------------------------------ helpers / DTOs
 
     private static List<string> LocCsv(string? s) =>
@@ -604,6 +725,10 @@ public class DealerStageReportController : ControllerBase
     private sealed record RoleRow(string Role, int Users, int Created, int Open, int InProgress, int ReadyForDelivery, int Invoiced, int Closed, int Other, int NotClosed, List<PersonRow> People);
     private sealed record DocItemRow(string? Code, string? Description, string? ItemType, decimal Qty, decimal Rate, decimal Amount);
     private sealed record DocRow(Guid Id, string Number, DateOnly Date, string Status, string? Party, string? RegNo, string? ChassisNo, string? Location, string? Type, string? JobNo, int ItemCount, decimal TotalAmount, string? PreparedBy, List<DocItemRow> Items);
+    private sealed record DocLineRow(Guid DocId, string DocType, string DealerName, string? DealerCode, string? Location, string DocNumber, DateOnly DocDate, string DocStatus, string? DocSubType, string? PartyName,
+        string? JobCardNo, string? RegNo, string? ChassisNo, string? Model, int LineNo, string ItemType, string ItemCode, string ItemDescription, string? Hsn, string? IssueType, decimal Qty, decimal? Mrp, decimal Rate,
+        string? DiscountType, decimal? DiscountValue, decimal? Taxable, decimal? CgstPct, decimal? SgstPct, decimal? IgstPct, decimal? CgstAmt, decimal? SgstAmt, decimal? IgstAmt, decimal LineTotal,
+        decimal DocTotal, decimal? BillDiscount, string? CreatedBy, DateTime CreatedAt, string? Technician, string? SerialNo, string? InsuranceCompany, string? Remarks);
     private sealed record JobListRow(Guid Id, string JobCardNumber, string DealerName, string? DealerCode, string? LocationCode, string? LocationName, DateTime CreatedAt, DateTime? ClosedAt, string Status, string? Stage, string Bucket, string CreatedBy, string Role, string? Designation, string? CustomerName, string? CustomerMobile, string? Model, string? RegNo, string? ChassisNo,
         string? BillNumber, string? BillStatus, decimal? PartsAmount, decimal? LabourAmount, decimal? TotalAmount, string? Parts, string? Labour);
     private sealed record BillSummary(string BillNumber, string BillStatus, decimal PartsAmount, decimal LabourAmount, decimal TotalAmount, string Parts, string Labour);

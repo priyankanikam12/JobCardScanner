@@ -8,6 +8,7 @@ import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
 import { RecordDetailModal } from '../../components/RecordDetailModal'
 import { withInsurerBillTo } from '../../lib/insurerBillTo'
+import { partsMissingFromBill, saveBillAsInvoice, reopenBill } from '../../lib/billMissingParts'
 import { buildRepairBillTaxInvoicePrintHtml, taxInvoiceContextFromJobCard, type TaxInvoiceContext } from '../../lib/repairBillInvoicePrintHtml'
 import './BillPages.css'
 
@@ -168,14 +169,24 @@ export function RepairBillListPage() {
   const saveAsInvoice = (bill: CombinedRepairBillRow) => {
     if (!window.confirm(`Save Bill ${bill.billNumber} as Invoice? This finalizes it - line items can no longer be changed afterwards.`)) return
     setConvertingId(bill.id)
-    staffApi
-      .put(`/api/repair-bill-docs/${bill.id}/status`, JSON.stringify('Billed'), { headers: { 'Content-Type': 'application/json' } })
-      .then(() => {
+    saveBillAsInvoice(bill.id)
+      .then((done) => {
+        if (!done) return
         setViewingBill((v) => (v && v.id === bill.id ? { ...v, status: 'Billed' } : v))
         loadCombined()
       })
       .catch((err) => alert(err?.response?.data?.message ?? 'Could not save this bill as an Invoice.'))
       .finally(() => setConvertingId(null))
+  }
+
+  // 2026-12-03: SystemAdmin-only "Reopen to Proforma" for a wrong invoice (reason mandatory, audit-logged, blocked server-side once payment is received).
+  const reopen = (bill: CombinedRepairBillRow) => {
+    const reason = window.prompt(`Reopen invoice ${bill.billNumber} to Proforma so it can be corrected?\nIf it was already sent to the customer / insurer, cancel and raise a credit note instead.\n\nType the reason (min 10 characters):`)
+    if (reason === null) return
+    if (reason.trim().length < 10) { alert('A reason of at least 10 characters is required.'); return }
+    reopenBill(bill.id, reason.trim())
+      .then(() => { setViewingBill(null); loadCombined() })
+      .catch((err) => alert(err?.response?.data?.message ?? 'Could not reopen this invoice.'))
   }
 
   // 2026-10-04 (Print Invoice) - see this file's top-of-file doc comment. Billed bills only.
@@ -189,6 +200,18 @@ export function RepairBillListPage() {
     setPrintingId(row.id)
     try {
       const { data: bill } = await staffApi.get<RepairBillDoc>(`/api/repair-bill-docs/${row.id}`)
+      // 2026-12-03: warn BEFORE printing an invoice that is missing parts the job's Material Transfers issued (see lib/billMissingParts.ts).
+      const missing = await partsMissingFromBill(bill)
+      if (missing.length > 0) {
+        const list = missing.slice(0, 12).map((m) => `  • ${m.code} - ${m.description} (transferred ${m.transferQty}, on this bill ${m.billQty})`).join('\n')
+        const advice = bill.status === 'Performa'
+          ? 'Open the bill with the Edit (pencil) button, click Update so these parts are saved on it, and print again.'
+          : `This bill is already ${bill.status}, so it can no longer be edited - these parts were issued after it was invoiced.`
+        if (!window.confirm(`This job's Material Transfer has ${missing.length} part(s) that are NOT on this saved bill:\n\n${list}${missing.length > 12 ? '\n  ...' : ''}\n\n${advice}\n\nPrint this invoice anyway?`)) {
+          win.close()
+          return
+        }
+      }
       // Fallback context (no linked job card, or it can't be loaded): dealer name from the signed-in
       // profile, everything else comes from the bill itself inside the builder.
       let ctx: TaxInvoiceContext = { dealerName: profile?.dealerName }
@@ -344,6 +367,9 @@ export function RepairBillListPage() {
                       >
                         {printingId === r.id ? '…' : '🖨'}
                       </button>
+                    )}
+                    {canDelete && r.status === 'Billed' && (
+                      <button className="btn btn-icon" onClick={() => reopen(r)} title="Reopen to Proforma (SystemAdmin only, reason required)">↺</button>
                     )}
                     {canDelete && (
                       <button className="btn btn-icon btn-danger" onClick={() => deleteBill(r.id)} title="Delete (SystemAdmin only)">✕</button>

@@ -7,9 +7,9 @@ import { isReportDealer } from '../../lib/reportDealers'
 import { MultiSelectDropdown } from '../../components/MultiSelectDropdown'
 import {
   STAGE_COLUMNS, exportDealerRoleReportExcel, exportDealerRoleReportPdf, exportDealerSummaryExcel, exportDealerSummaryPdf,
-  exportJobCardListExcel, exportJobCardListPdf,
+  exportJobCardListExcel, exportJobCardListPdf, exportDocLinesExcel, exportDocLinesPdf,
   fmtDateOnly, fmtDateTime, periodLabel,
-  type DealerDocList, type JobCardList, type DealerStageReport, type DealerStageSummary, type DocCounts, type StageCounts,
+  type DealerDocList, type JobCardList, type DocLineList, type DealerStageReport, type DealerStageSummary, type DocCounts, type StageCounts,
 } from '../../lib/dealerRoleReportExport'
 import './BillPages.css'
 /**
@@ -296,14 +296,24 @@ export function DealerRoleReportPage() {
   const clickable = { cursor: 'pointer' } as const
   const isDefaultDates = dateFrom === startOfMonthIso() && dateTo === todayIso()
   // Excel/PDF cover the dealer-wise summary and one dealer's role report; the documents list has no export.
-  const hasData = dealerId ? !isDocKey(status) && !!report && !loading : !!summary && !summaryLoading
+  // 2026-12-03: the Material Transfers / Repair Bills cards now download their own item-line detail, so those two cards no longer need the job-card report to be loaded.
+  const hasData = dealerId ? isDocKey(status) || (!!report && !loading) : !!summary && !summaryLoading
   const selectedDealerName = dealers.find((d) => d.id === dealerId)?.name
 
   const [downloading, setDownloading] = useState(false)
   const download = async (kind: 'excel' | 'pdf') => {
     // 2026-11-27 ("unable to download the JC report"): a failure inside the export used to be silent. It is now shown on screen (and logged) so the real reason is visible.
     try {
-      if (dealerId) {
+      if (isDocKey(status)) {
+        // 2026-12-03 ("Material Transfers and Repair Bills cards: download the whole report in detail - JC, item, labour, qty, MRP, rate, all columns"): one row per part / labour line of every
+        // document behind the card, for the dealer drilled into (or the dealers listed), same period as the card.
+        setDownloading(true)
+        const { data } = await staffApi.get<DocLineList>('/api/dashboard/dealer-stage-report/doc-lines', {
+          params: { kind: status, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, dealerIds: dealerId || (showAll ? undefined : dealers.map((d) => d.id).join(',')) },
+        })
+        if (data.lines.length === 0) { window.alert('There are no documents for this card and period.'); return }
+        if (kind === 'excel') exportDocLinesExcel(data, summaryLabel(status)); else exportDocLinesPdf(data, summaryLabel(status))
+      } else if (dealerId) {
         if (!report) return
         if (kind === 'excel') exportDealerRoleReportExcel(report); else exportDealerRoleReportPdf(report)
       } else if (!isDocKey(status)) {
