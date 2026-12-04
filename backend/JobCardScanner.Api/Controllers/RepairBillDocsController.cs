@@ -382,12 +382,13 @@ public class RepairBillDocsController : ControllerBase
         // stock was actually committed against.
         if (!string.IsNullOrWhiteSpace(bill.Location))
         {
+            var oldCovered = await MaterialTransferCoverageAsync(dealerId.Value, bill.JobCardId, bill.Location); // 2026-12-04: give back only what the bill itself took (see MaterialTransferCoverageAsync)
             foreach (var oldIt in bill.Items.Where(i => i.ItemType == RepairBillDocItemType.Part))
             {
                 if (string.IsNullOrWhiteSpace(oldIt.ItemCode)) continue;
                 var pu = await _db.PartUploads.FirstOrDefaultAsync(
                     p => p.DealerId == dealerId && p.LocationCode == bill.Location && p.PartNo == oldIt.ItemCode, HttpContext.RequestAborted);
-                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + (decimal)oldIt.Qty;
+                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + NetOfCoverage(oldCovered, oldIt.ItemCode, (decimal)oldIt.Qty);
             }
         }
 
@@ -463,6 +464,39 @@ public class RepairBillDocsController : ControllerBase
     /// return as 400, or null on success - see Create's original doc comment (now here) for the
     /// full reasoning behind each piece of this calculation; nothing about the calculation itself
     /// changed when this was extracted out of Create to also be reusable by Update.</summary>
+    /// <summary>
+    /// 2026-12-04 FIX ("1 qty shows in our DMS stock but the system is not allowing us to generate the bill ... Insufficient Part Upload stock for 22VX040160AS at this location: available 0.00,
+    /// requested 1"): a part ISSUED to a job by a Material Transfer has already been taken out of PartUploads.BalQty by that Material Transfer. The Repair Bill then took it out AGAIN for the same
+    /// physical part - so a part with 1 in stock, issued to the job by Material Transfer (stock 1 -> 0), could never be billed ("available 0.00, requested 1"), and a part with 2 in stock lost 2 for one sale.
+    /// This returns, per part code, how many units the job's non-cancelled Material Transfers at this location have already issued ("covered"); the Repair Bill only moves stock for the quantity
+    /// ABOVE that (a part billed but never transferred - a counter / direct bill line - still decrements exactly as before). The same netting is used when the bill's stock is given back (Update / Delete),
+    /// so the two always mirror each other. Empty when the bill has no job card or no location.
+    /// </summary>
+    private async Task<Dictionary<string, decimal>> MaterialTransferCoverageAsync(Guid dealerId, Guid? jobCardId, string? location)
+    {
+        var covered = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        if (jobCardId is null || string.IsNullOrWhiteSpace(location)) return covered;
+        var rows = await _db.MaterialTransferDocs.AsNoTracking()
+            .Where(m => m.DealerId == dealerId && m.JobCardId == jobCardId && m.Location == location && m.Status != MaterialTransferDocStatus.Cancelled)
+            .SelectMany(m => m.Items)
+            .Where(i => i.ItemType == MaterialTransferDocItemType.Part)
+            .Select(i => new { i.ItemCode, Qty = (decimal)i.Qty })
+            .ToListAsync(HttpContext.RequestAborted);
+        foreach (var r in rows.Where(r => !string.IsNullOrWhiteSpace(r.ItemCode)))
+            covered[r.ItemCode.Trim()] = (covered.TryGetValue(r.ItemCode.Trim(), out var q) ? q : 0m) + r.Qty;
+        return covered;
+    }
+
+    /// <summary>Takes up to qty out of the remaining Material Transfer coverage of a part and returns the quantity that still has to move stock (the part of qty NOT already issued by a Material Transfer).</summary>
+    private static decimal NetOfCoverage(Dictionary<string, decimal> covered, string code, decimal qty)
+    {
+        var key = (code ?? "").Trim();
+        if (!covered.TryGetValue(key, out var have) || have <= 0) return qty;
+        var used = Math.Min(have, qty);
+        covered[key] = have - used;
+        return qty - used;
+    }
+
     private async Task<string?> BuildAndAttachItemsAsync(RepairBillDoc bill, CreateRepairBillRequest req, Guid dealerId)
     {
         // 2026-10-07: "FOC" (free of cost) joins U/W and FSC. The Repair Bill screens (web and Android) already treated FOC as a zero-amount line on screen, but this
@@ -535,10 +569,11 @@ public class RepairBillDocsController : ControllerBase
                     p => p.DealerId == dealerId && p.LocationCode == req.Location && p.PartNo == it.ItemCode, HttpContext.RequestAborted);
                 if (pu is not null) partUploadCache[it.ItemCode] = pu;
             }
+            var mtCovered = await MaterialTransferCoverageAsync(dealerId, req.JobCardId, req.Location);
             foreach (var it in req.Items)
             {
                 if (it.ItemType != RepairBillDocItemType.Part || !partUploadCache.TryGetValue(it.ItemCode, out var pu)) continue;
-                var requestedQty = (decimal)it.Qty;
+                var requestedQty = NetOfCoverage(mtCovered, it.ItemCode, (decimal)it.Qty); // only the part not already issued by a Material Transfer
                 var available = pu.BalQty ?? 0;
                 if (requestedQty > available)
                     return $"Insufficient Part Upload stock for '{it.ItemCode}' at this location: available {available}, requested {requestedQty}.";
@@ -652,12 +687,13 @@ public class RepairBillDocsController : ControllerBase
 
         if (!string.IsNullOrWhiteSpace(bill.Location))
         {
+            var delCovered = await MaterialTransferCoverageAsync(bill.DealerId, bill.JobCardId, bill.Location); // 2026-12-04: same netting as when the bill took its stock
             foreach (var it in bill.Items.Where(i => i.ItemType == RepairBillDocItemType.Part))
             {
                 if (string.IsNullOrWhiteSpace(it.ItemCode)) continue;
                 var pu = await _db.PartUploads.FirstOrDefaultAsync(
                     p => p.DealerId == bill.DealerId && p.LocationCode == bill.Location && p.PartNo == it.ItemCode, HttpContext.RequestAborted);
-                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + (decimal)it.Qty;
+                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + NetOfCoverage(delCovered, it.ItemCode, (decimal)it.Qty);
             }
         }
 

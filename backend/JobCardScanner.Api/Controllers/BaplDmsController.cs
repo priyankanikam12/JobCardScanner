@@ -396,6 +396,12 @@ public class BaplDmsController : ControllerBase
                     if (l.DealerId.HasValue) dealerNames.TryGetValue(l.DealerId.Value, out dn);
                     merged[l.LocationCode.Trim()] = (l.LocationCode, string.IsNullOrWhiteSpace(l.LocationName) ? l.LocationCode : l.LocationName!, l.DealerCode, dn);
                 }
+                // 2026-12-04 (inactive locations): a location switched off (by hand on the Part Upload page, or inactive in the ERP) must vanish from EVERY location dropdown - including the older
+                // WorkshopLocations rows merged in above, which know nothing about it.
+                var inactiveQ = _db.DealerLocations.AsNoTracking().Where(l => !l.IsActive);
+                if (dealerId.HasValue) inactiveQ = inactiveQ.Where(l => l.DealerId == dealerId);
+                foreach (var code in await inactiveQ.Select(l => l.LocationCode).ToListAsync(HttpContext.RequestAborted))
+                    merged.Remove(code.Trim());
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

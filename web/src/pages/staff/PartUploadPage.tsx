@@ -1,5 +1,5 @@
 // web\src\pages\staff\PartUploadPage.tsx
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { staffApi } from '../../api/client'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
 import type { PartUpload, PartUploadImportResult } from '../../types'
@@ -8,7 +8,11 @@ import { Pagination } from '../../components/Pagination'
 import { RecordDetailModal } from '../../components/RecordDetailModal'
 import { exportReportToExcel, exportReportToPdf, type ReportColumn } from '../../lib/exportReport'
 import { usePagination } from '../../lib/usePagination'
+import { StockTransferPanel, type TransferLocation } from '../../components/StockTransferPanel'
+import { StockTransferList } from '../../components/StockTransferList'
+import { LocationManager, type ManagedLocation } from '../../components/LocationManager'
 import './BillPages.css'
+import './PartUploadPage.css'
 
 // 2026-12-03 stock history - GET /api/part-uploads/{id}/history (see PartUploadController.History)
 interface PartStockHistoryRow {
@@ -107,7 +111,7 @@ type DealerRow = { id: string; name?: string; active?: boolean; isActive?: boole
 interface WorkshopOption { locCode: string; locName: string }
 
 export function PartUploadPage() {
-  const { profile } = useStaffAuth()
+  const { profile, hasRole } = useStaffAuth()
   // 2026-10-12: a head-office login (CorporateAdmin / SystemAdmin) has no dealer of its own. `!!profile` keeps this false while the profile is still loading, so a dealer login never
   // flashes the head-office view.
   const isOrgWide = !!profile && !profile.dealerId
@@ -130,6 +134,7 @@ export function PartUploadPage() {
   // ---------------- Location dropdown - scoped to the signed-in user's own accessible workshops ----------------
   // (a head-office login has none of its own, so its Location filter follows the dealer chosen in the Dealer filter above)
   const [workshops, setWorkshops] = useState<WorkshopOption[]>([])
+  const [locVersion, setLocVersion] = useState(0) // bumped after a location is switched on/off so every list re-reads
   const workshopDealerId = profile?.dealerId || filterDealerId
   useEffect(() => {
     if (!workshopDealerId) { setWorkshops([]); return }
@@ -152,7 +157,26 @@ export function PartUploadPage() {
       })
       .catch(() => setWorkshops([]))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workshopDealerId, profile?.workLocationCodes])
+  }, [workshopDealerId, profile?.workLocationCodes, locVersion])
+
+  // ---------------- 2026-12-04: every location of the dealer incl. inactive ones (Locations card, Stock Transfer From list) ----------------
+  const [allLocations, setAllLocations] = useState<ManagedLocation[]>([])
+  useEffect(() => {
+    if (!workshopDealerId) { setAllLocations([]); return }
+    staffApi.get<ManagedLocation[]>('/api/dealer-locations', { params: { dealerId: workshopDealerId, includeInactive: true } })
+      .then(({ data }) => {
+        const list = Array.isArray(data) ? data : []
+        setAllLocations(profile?.workLocationCodes?.length ? list.filter((l) => profile.workLocationCodes.includes(l.locCode)) : list)
+      })
+      .catch(() => setAllLocations([]))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workshopDealerId, locVersion, profile?.workLocationCodes])
+  const canTransfer = !isOrgWide && hasRole('DealerAdmin')
+  const canManageLocations = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin')
+  const [showTransfer, setShowTransfer] = useState(false)
+  const [transferInit, setTransferInit] = useState<{ from?: string; part?: PartUpload | null }>({})
+  const [transferVersion, setTransferVersion] = useState(0)
+  const [showLocations, setShowLocations] = useState(false)
 
   const [rows, setRows] = useState<PartUpload[]>([])
   const [search, setSearch] = useState('')
@@ -166,7 +190,8 @@ export function PartUploadPage() {
 
   // ---------------- Upload form: Date + Location are required before the file input unlocks ----------------
   const [uploadLocation, setUploadLocation] = useState('')
-  const [uploadDate, setUploadDate] = useState('')
+  // 2026-12-04 ("Date * was default today"): the upload date starts as today (local date) - still editable.
+  const [uploadDate, setUploadDate] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` })
   const [importing, setImporting] = useState(false)
   const [importResult, setImportResult] = useState<PartUploadImportResult | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
@@ -196,7 +221,39 @@ export function PartUploadPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [filterLocation, filterDealerId, isOrgWide])
 
-  const { page, setPage, pageSize, setPageSize, pageCount, pageRows, total } = usePagination(rows)
+  // 2026-12-04 sorting: click a column header to sort (click again to reverse). Sorting is on the loaded rows, before paging.
+  type SortKey = 'partNo' | 'description' | 'hsnSacCode' | 'groupName' | 'itemType' | 'balQty' | 'mtTransferQty' | 'balAmnt' | 'billPrice' | 'location'
+  const [sortKey, setSortKey] = useState<SortKey | null>(null)
+  const [sortAsc, setSortAsc] = useState(true)
+  const sortedRows = useMemo(() => {
+    if (!sortKey) return rows
+    const val = (r: PartUpload): string | number => {
+      if (sortKey === 'location') return (workshops.find((w) => w.locCode === r.locationCode)?.locName ?? r.locationCode).toLowerCase()
+      const v = r[sortKey] as string | number | null
+      return typeof v === 'string' ? v.toLowerCase() : v ?? -Infinity
+    }
+    const out = [...rows].sort((a, b) => {
+      const x = val(a), y = val(b)
+      const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })
+      return sortAsc ? c : -c
+    })
+    return out
+  }, [rows, sortKey, sortAsc, workshops])
+  const sortBy = (k: SortKey) => { if (sortKey === k) setSortAsc((v) => !v); else { setSortKey(k); setSortAsc(true) } }
+  const th = (k: SortKey, label: string, cls = '', title?: string) => (
+    <th className={`pu-sortable${cls ? ` ${cls}` : ''}${sortKey === k ? ' active' : ''}`} style={stickyTh} title={title ?? 'Click to sort'} onClick={() => sortBy(k)}>
+      {label}<span className="pu-arrow">{sortKey === k ? (sortAsc ? '▲' : '▼') : '↕'}</span>
+    </th>
+  )
+  const { page, setPage, pageSize, setPageSize, pageCount, pageRows, total } = usePagination(sortedRows, 25)
+  // KPI tiles - over the rows the filters currently return
+  const kpi = useMemo(() => ({
+    parts: rows.length,
+    qty: rows.reduce((s, r) => s + (r.balQty ?? 0), 0),
+    value: rows.reduce((s, r) => s + (r.balAmnt ?? 0), 0),
+    zero: rows.filter((r) => (r.balQty ?? 0) <= 0).length,
+    locations: new Set(rows.map((r) => r.locationCode)).size,
+  }), [rows])
 
   const handleImport = (file: File) => {
     if (!canUpload) {
@@ -294,12 +351,39 @@ export function PartUploadPage() {
           screenshot. */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <h2 style={{ margin: 0 }}>Stock Report</h2>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {canTransfer && <button type="button" className="btn btn-primary btn-sm" onClick={() => { setTransferInit({}); setShowTransfer(true) }}>⇄ Stock Transfer</button>}
+        {workshopDealerId && canManageLocations && <button type="button" className="btn btn-sm" onClick={() => setShowLocations((v) => !v)}>{showLocations ? 'Hide locations' : '📍 Manage locations'}</button>}
         <ReportDownloadButtons
           disabled={rows.length === 0}
           onExcel={() => exportReportToExcel('Part_Upload', columns, rows)}
           onPdf={() => exportReportToPdf('Part Upload', 'Part_Upload', columns, rows)}
         />
+        </div>
       </div>
+
+      {/* 2026-12-04 KPI tiles over the current filter result */}
+      <div className="pu-tiles">
+        <div className="pu-tile"><div className="pu-tile-label">Parts</div><div className="pu-tile-value">{fmtNum(kpi.parts)}</div><div className="pu-tile-sub">in this view</div></div>
+        <div className="pu-tile good"><div className="pu-tile-label">Total Bal Qty</div><div className="pu-tile-value">{fmtNum(kpi.qty)}</div><div className="pu-tile-sub">units on hand</div></div>
+        <div className="pu-tile info"><div className="pu-tile-label">Stock value</div><div className="pu-tile-value">₹{fmtNum(kpi.value)}</div><div className="pu-tile-sub">Bal Amount total</div></div>
+        <div className="pu-tile warn"><div className="pu-tile-label">Out of stock</div><div className="pu-tile-value">{fmtNum(kpi.zero)}</div><div className="pu-tile-sub">parts with zero balance</div></div>
+        <div className="pu-tile"><div className="pu-tile-label">Locations</div><div className="pu-tile-value">{fmtNum(kpi.locations)}</div><div className="pu-tile-sub">with stock in view</div></div>
+      </div>
+
+      {showTransfer && canTransfer && (
+        <StockTransferPanel
+          key={`${transferInit.from ?? ''}-${transferInit.part?.id ?? ''}`}
+          locations={allLocations.map<TransferLocation>((l) => ({ locCode: l.locCode, locName: l.locName, isActive: l.isActive }))}
+          initialFrom={transferInit.from}
+          initialPart={transferInit.part}
+          onClose={() => setShowTransfer(false)}
+          onDone={() => { load(); setTransferVersion((v) => v + 1) }}
+        />
+      )}
+      {showLocations && workshopDealerId && canManageLocations && (
+        <LocationManager locations={allLocations} canManage onChanged={() => setLocVersion((v) => v + 1)} />
+      )}
       {/* <p className="muted">
         Upload a Stock Summary Detail Report (.xlsx) to build a searchable parts stock table here -
         saved into JobCardScanner's own database, scoped to your dealer. Re-uploading a newer report
@@ -466,34 +550,37 @@ export function PartUploadPage() {
           <table>
             <thead>
               <tr>
-                <th style={stickyTh}>Part No</th>
-                <th style={stickyTh}>Description</th>
-                <th style={stickyTh}>HSN/SAC Code</th>
-                <th style={stickyTh}>Group</th>
-                <th style={stickyTh}>Item Type</th>
-                <th className="text-end" style={stickyTh}>Bal Qty</th>
-                <th className="text-end" style={stickyTh} title="Quantity of this part already issued out via Material Transfer">MT Transfer Qty</th>
-                <th className="text-end" style={stickyTh}>Bal Amount</th>
-                <th className="text-end" style={stickyTh}>Bill Price</th>
-                <th style={stickyTh}>Location</th>
+                {th('partNo', 'Part No')}
+                {th('description', 'Description')}
+                {th('hsnSacCode', 'HSN/SAC Code')}
+                {th('groupName', 'Group')}
+                {th('itemType', 'Item Type')}
+                {th('balQty', 'Bal Qty', 'text-end')}
+                {th('mtTransferQty', 'MT Transfer Qty', 'text-end', 'Quantity of this part already issued out via Material Transfer - click to sort')}
+                {th('balAmnt', 'Bal Amount', 'text-end')}
+                {th('billPrice', 'Bill Price', 'text-end')}
+                {th('location', 'Location')}
                 <th style={stickyTh}></th>
               </tr>
             </thead>
             <tbody>
               {pageRows.map((r) => (
-                <tr key={r.id} onClick={() => setViewing(r)} style={{ cursor: 'pointer' }} title="Click to view full details">
+                <tr key={r.id} className="pu-row" onClick={() => setViewing(r)} style={{ cursor: 'pointer' }} title="Click to view full details">
                   <td>{r.partNo}</td>
                   <td>{r.description ?? '—'}</td>
                   <td>{r.hsnSacCode ?? '—'}</td>
                   <td>{r.groupName ?? '—'}</td>
                   <td>{r.itemType ?? '—'}</td>
-                  <td className="text-end">{fmtNum(r.balQty)}</td>
+                  <td className="text-end"><span className={`pu-chip ${(r.balQty ?? 0) <= 0 ? 'zero' : (r.balQty ?? 0) <= (r.minOrder ?? 0) ? 'low' : 'ok'}`} title={(r.balQty ?? 0) <= 0 ? 'Out of stock' : (r.balQty ?? 0) <= (r.minOrder ?? 0) ? 'At or below Min Order' : 'In stock'}>{fmtNum(r.balQty)}</span></td>
                   <td className="text-end">{fmtNum(r.mtTransferQty)}</td>
                   <td className="text-end">₹{fmtNum(r.balAmnt)}</td>
                   <td className="text-end">₹{fmtNum(r.billPrice)}</td>
                   <td>{locName(r.locationCode)}</td>
                   <td onClick={(e) => e.stopPropagation()}>
                     <button className="btn btn-sm" onClick={() => openHistory(r)} title="Date, previous and new stock of this part">History</button>{' '}
+                    {canTransfer && (r.balQty ?? 0) > 0 && (
+                      <><button className="btn btn-sm" onClick={() => { setTransferInit({ from: r.locationCode, part: r }); setShowTransfer(true); window.scrollTo({ top: 0, behavior: 'smooth' }) }} title="Move this part to another of your locations">Transfer</button>{' '}</>
+                    )}
                     {!isOrgWide && (
                       <>
                         <button className="btn btn-sm" onClick={() => setEditing(r)}>Edit</button>{' '}
@@ -513,8 +600,12 @@ export function PartUploadPage() {
             </tbody>
           </table>
         </div>
-        <Pagination page={page} pageCount={pageCount} total={total} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} />
+        <Pagination page={page} pageCount={pageCount} total={total} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} numbered />
       </div>
+
+      {workshopDealerId && (
+        <StockTransferList reloadKey={transferVersion} dealerId={isOrgWide ? filterDealerId : undefined} nameOf={(c) => allLocations.find((l) => l.locCode === c)?.locName ?? locName(c)} />
+      )}
 
       {historyFor && (
         <RecordDetailModal

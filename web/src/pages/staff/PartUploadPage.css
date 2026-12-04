@@ -1,0 +1,34 @@
+/* 2026-12-04 Part Upload page polish: KPI tiles, sortable headers, status chips, transfer panel, location manager. Prefix pu- keeps it from touching other pages. */
+.pu-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 4px 0 14px; }
+.pu-tile { position: relative; background: var(--surface, #fff); border: 1px solid var(--border, #e5e7eb); border-radius: 14px; padding: 12px 14px 12px 18px; box-shadow: 0 1px 2px rgba(15, 23, 42, .05); overflow: hidden; }
+.pu-tile::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--pu-accent, #0ea5e9); }
+.pu-tile .pu-tile-label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #64748b; font-weight: 600; }
+.pu-tile .pu-tile-value { font-size: 22px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+.pu-tile .pu-tile-sub { font-size: 11px; color: #94a3b8; }
+.pu-tile.warn { --pu-accent: #f59e0b; } .pu-tile.good { --pu-accent: #10b981; } .pu-tile.info { --pu-accent: #6366f1; }
+
+.pu-sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+.pu-sortable:hover { background: #eef2f7 !important; }
+.pu-sortable .pu-arrow { display: inline-block; margin-left: 4px; font-size: 10px; color: #94a3b8; }
+.pu-sortable.active .pu-arrow { color: #0369a1; }
+.pu-row:hover td { background: #f8fafc; }
+.pu-chip { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; }
+.pu-chip.ok { background: #dcfce7; color: #166534; } .pu-chip.low { background: #fef3c7; color: #92400e; } .pu-chip.zero { background: #fee2e2; color: #991b1b; }
+.pu-chip.on { background: #dcfce7; color: #166534; } .pu-chip.off { background: #fee2e2; color: #991b1b; } .pu-chip.erp { background: #e2e8f0; color: #475569; }
+
+.pu-panel { border: 1px solid #bae6fd; background: linear-gradient(180deg, #f0f9ff 0, #fff 120px); }
+.pu-panel h3 { display: flex; align-items: center; gap: 8px; }
+.pu-picker { position: relative; }
+.pu-results { position: absolute; z-index: 20; left: 0; right: 0; top: 100%; max-height: 260px; overflow: auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; box-shadow: 0 10px 25px rgba(15, 23, 42, .15); }
+.pu-result { display: flex; justify-content: space-between; gap: 10px; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
+.pu-result:hover { background: #f0f9ff; }
+.pu-qty { width: 90px; text-align: right; }
+.pu-qty.bad { border-color: #dc2626; background: #fef2f2; }
+.pu-ok { padding: 10px 12px; border-radius: 8px; background: #ecfdf3; color: #065f46; font-size: 13px; }
+.pu-loc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.pu-loc { border: 1px solid var(--border, #e5e7eb); border-radius: 12px; padding: 10px 12px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
+.pu-loc.inactive { background: #f8fafc; opacity: .85; }
+.pu-loc .pu-loc-name { font-weight: 600; } .pu-loc .pu-loc-code { font-size: 12px; color: #64748b; }
+.pu-pager { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pu-pager button { min-width: 32px; }
+.pu-pager button.current { background: #0369a1; color: #fff; border-color: #0369a1; }

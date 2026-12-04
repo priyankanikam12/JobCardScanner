@@ -1,6 +1,7 @@
 // web\src\pages\staff\ServiceHistoryPage.tsx
 import { useEffect, useState } from 'react'
 import { staffApi } from '../../api/client'
+import { useStaffAuth } from '../../auth/StaffAuthContext'
 import type { DmsBaplDataServiceHistory, DmsBaplDataServiceHistorySuggestion } from '../../types'
 import { ReportDownloadButtons } from '../../components/ReportDownloadButtons'
 import { Pagination } from '../../components/Pagination'
@@ -80,6 +81,35 @@ export function ServiceHistoryPage() {
   const [rows, setRows] = useState<DmsBaplDataServiceHistory[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  // 2026-12-04: Edit (DealerAdmin / CorporateAdmin / SystemAdmin). Corrections are stored in JobCardScannerDb
+  // (dbo.ServiceHistoryOverride) and laid over the DMSBAPLDATA values by the API; DMSBAPLDATA itself is never changed.
+  const { hasRole } = useStaffAuth()
+  const canEdit = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin')
+  const [editing, setEditing] = useState<DmsBaplDataServiceHistory | null>(null)
+  const [form, setForm] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
+  const EDIT_FIELDS: { key: string; label: string }[] = [
+    { key: 'regNo', label: 'Reg No' }, { key: 'partyName', label: 'Party Name' }, { key: 'mobileNumber', label: 'Mobile' },
+    { key: 'model', label: 'Model' }, { key: 'kms', label: 'KMS' }, { key: 'technician', label: 'Mechanic' },
+    { key: 'supervisor', label: 'Supervisor' }, { key: 'serviceHead', label: 'Job Head' }, { key: 'jobType', label: 'Job Type' },
+    { key: 'jobStatus', label: 'Status' },
+  ]
+  const openEdit = (r: DmsBaplDataServiceHistory) => {
+    const f: Record<string, string> = {}
+    EDIT_FIELDS.forEach(({ key }) => { f[key] = String((r as unknown as Record<string, unknown>)[key] ?? '') })
+    setForm(f); setEditError(null); setEditing(r)
+  }
+  const saveEdit = () => {
+    if (!editing) return
+    setSaving(true); setEditError(null)
+    staffApi
+      .put('/api/service-history-overrides', { serviceHistoryId: editing.id, chassisNo: editing.chassisNo ?? searchedFor, ...form })
+      .then(() => { setEditing(null); if (searchedFor) search(searchedFor) })
+      .catch((err) => setEditError(err?.response?.data?.message ?? 'Could not save. Try again.'))
+      .finally(() => setSaving(false))
+  }
 
   // Same debounce/min-length shape as JobCardWizardPage.tsx's chassis/reg typeahead, but querying
   // DMS_ServiceHistory itself (see this component's doc comment for why the endpoint changed from
@@ -231,6 +261,7 @@ export function ServiceHistoryPage() {
                   <th>Supervisor</th>
                   <th>Status</th>
                   <th className="text-end">Net Total</th>
+                  {canEdit && <th></th>}
                 </tr>
               </thead>
               <tbody>
@@ -239,13 +270,14 @@ export function ServiceHistoryPage() {
                     <td>{s.jobNo ?? '—'}</td>
                     <td>{fmtDate(s.jobDate)}</td>
                     <td>{s.compName ?? s.dealerCode ?? '—'}</td>
-                    <td>{s.partyName ?? '—'}</td>
+                    <td>{s.partyName ?? '—'}{s.isEdited && <span title="Corrected in DMS (differs from the ERP value)" style={{ marginLeft: 6, fontSize: 11, padding: '1px 6px', borderRadius: 8, background: '#fff3cd', color: '#664d03' }}>edited</span>}</td>
                     <td>{[s.serviceHead, s.jobType].filter(Boolean).join(' / ') || '—'}</td>
                     <td>{s.kms ?? '—'}</td>
                     <td>{s.technician ?? '—'}</td>
                     <td>{s.supervisor ?? '—'}</td>
                     <td>{s.jobStatus ?? '—'}</td>
                     <td className="text-end">{fmtAmt(s.netTotal)}</td>
+                    {canEdit && <td><button type="button" className="btn-secondary" onClick={() => openEdit(s)}>Edit</button></td>}
                   </tr>
                 ))}
               </tbody>
@@ -253,6 +285,29 @@ export function ServiceHistoryPage() {
             <Pagination page={page} pageCount={pageCount} total={total} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} />
           </div>
         </>
+      )}
+
+      {editing && (
+        <div role="dialog" aria-modal="true" onClick={() => !saving && setEditing(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 }}>
+          <div className="card" onClick={(e) => e.stopPropagation()} style={{ width: 'min(720px, 100%)', maxHeight: '90vh', overflow: 'auto' }}>
+            <h3 style={{ marginTop: 0 }}>Edit service history – {editing.jobNo ?? editing.id}</h3>
+            <p className="muted" style={{ marginTop: 0 }}>Chassis {editing.chassisNo ?? '—'}. The correction is saved in DMS and shown on this page; the ERP record is not changed.</p>
+            <div className="form-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' }}>
+              {EDIT_FIELDS.map(({ key, label }) => (
+                <div key={key}>
+                  <label>{label}</label>
+                  <input value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+                </div>
+              ))}
+            </div>
+            {editError && <div className="error" style={{ marginTop: 8 }}>{editError}</div>}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
+              <button type="button" className="btn-secondary" disabled={saving} onClick={() => setEditing(null)}>Cancel</button>
+              <button type="button" disabled={saving} onClick={saveEdit}>{saving ? 'Saving…' : 'Save'}</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

@@ -325,7 +325,8 @@ public record DmsBaplDataServiceHistoryRow(
     DateOnly? CompletionDate,
     string? JobStatus,
     string? RowHash,
-    string? UniqueKey);
+    string? UniqueKey,
+    bool IsEdited = false);   // 2026-12-04: true when a Service History hand correction (dbo.ServiceHistoryOverride) is laid over this row
 
 /// <summary>
 /// One vehicle suggestion for the "Service History" page's typeahead - DISTINCT vehicles (grouped by

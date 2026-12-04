@@ -7,6 +7,7 @@ import { dealerLogout } from '../services/dealerAuthService'
 import { checkOutBeforeLogout } from '../services/attendanceCheckin'
 import { revokeStaffSession } from '../lib/sessionRevoke'
 import { AppUpdateBanner } from './AppUpdateBanner'
+import { QuickSearch } from './QuickSearch'
 import { staffApi } from '../api/client'
 import type { StaffRole } from '../types'
 // 2026-09-18 "in place of JobCardScanner i want add web\src\assets\BGauss_Logo.png": this file lives
@@ -548,6 +549,7 @@ export function StaffLayout() {
               ← Back
             </button>
           )}
+          <QuickSearch pages={NAV_ITEMS.filter(isVisibleForCurrentRole)} />
           <div className="profile-menu" ref={profileRef} onClick={(e) => e.stopPropagation()}>
             <button className="profile-trigger" aria-label={`Account menu${profile?.name ? ` for ${profile.name}` : ''}`} onClick={() => setProfileOpen((v) => !v)}>
               {/* 2026-09-18: matched against the BTL reference screenshot's topbar - a solid role

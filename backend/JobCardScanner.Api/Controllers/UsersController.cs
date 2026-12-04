@@ -106,6 +106,17 @@ public class UsersController : ControllerBase
     /// dealer's data". These logins had Role = ServiceAdvisor (or similar) and Work Area locations ticked, but Dealer = All (DealerId null). Only CorporateAdmin / SystemAdmin may have no dealer.
     /// When the saved login is not org-wide and has no dealer, take the dealer that owns its Work Area location(s) (DealerLocations); if that is not possible, refuse the save with a clear message.
     /// </summary>
+    /// <summary>2026-12-04: the message to refuse a save with when it ADDS an inactive location (dbo.DealerLocations.IsActive = 0) to a Work Area; null when fine. Codes the user already had are not checked.</summary>
+    private async Task<string?> RejectNewInactiveLocationsAsync(IEnumerable<string>? requested, IEnumerable<string>? current, CancellationToken ct)
+    {
+        if (requested is null) return null;
+        var have = new HashSet<string>((current ?? Array.Empty<string>()).Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
+        var added = requested.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Where(c => !have.Contains(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (added.Count == 0) return null;
+        var inactive = await _db.DealerLocations.AsNoTracking().Where(l => !l.IsActive && added.Contains(l.LocationCode)).Select(l => l.LocationCode).ToListAsync(ct);
+        return inactive.Count == 0 ? null : $"Inactive location(s) cannot be assigned: {string.Join(", ", inactive)}. Activate the location first (Part Upload page > Locations).";
+    }
+
     private async Task<string?> EnsureDealerAsync(User user, CancellationToken ct)
     {
         if (user.Role is StaffRole.CorporateAdmin or StaffRole.SystemAdmin) return null;
@@ -162,6 +173,8 @@ public class UsersController : ControllerBase
             Designation = req.Designation,
             WorkLocationCodes = SerializeLocationCodes(req.WorkLocationCodes),
         };
+        var inactiveProblem = await RejectNewInactiveLocationsAsync(req.WorkLocationCodes, new List<string>(), HttpContext.RequestAborted);
+        if (inactiveProblem is not null) return BadRequest(new { message = inactiveProblem });
         var dealerProblem = await EnsureDealerAsync(user, HttpContext.RequestAborted);
         if (dealerProblem is not null) return BadRequest(new { message = dealerProblem });
         _db.Users.Add(user);
@@ -197,7 +210,13 @@ public class UsersController : ControllerBase
             // var mappedRole = RoleForDesignation(req.Designation);
             // if (mappedRole.HasValue && !req.Role.HasValue) user.Role = mappedRole.Value; // Designation drives Role unless Role was also explicitly sent
         }
-        if (req.WorkLocationCodes is not null) user.WorkLocationCodes = SerializeLocationCodes(req.WorkLocationCodes);
+        if (req.WorkLocationCodes is not null)
+        {
+            // 2026-12-04 ("only active locations can be assigned to a user"): a location that is inactive cannot be ADDED to a Work Area. Locations the user already has stay (they can be removed, not re-saved blind).
+            var problem = await RejectNewInactiveLocationsAsync(req.WorkLocationCodes, DeserializeLocationCodes(user.WorkLocationCodes), HttpContext.RequestAborted);
+            if (problem is not null) return BadRequest(new { message = problem });
+            user.WorkLocationCodes = SerializeLocationCodes(req.WorkLocationCodes);
+        }
         if (!string.IsNullOrWhiteSpace(req.Password))
         {
             if (user.AuthType != UserAuthType.Local)

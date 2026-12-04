@@ -50,6 +50,12 @@ public class JobCardScannerDbContext : DbContext
     public DbSet<PartUpload> PartUploads => Set<PartUpload>();
     // 2026-12-03 Stock Report history - see Models/PartUploadHistory.cs
     public DbSet<PartUploadHistory> PartUploadHistories => Set<PartUploadHistory>();
+    // 2026-12-04 stock transfer between locations + manually deactivated locations - see Models/PartStockTransfer.cs
+    public DbSet<PartStockTransfer> PartStockTransfers => Set<PartStockTransfer>();
+    public DbSet<PartStockTransferItem> PartStockTransferItems => Set<PartStockTransferItem>();
+    public DbSet<DealerLocationLock> DealerLocationLocks => Set<DealerLocationLock>();
+    // 2026-12-04 Service History hand corrections - see Models/ServiceHistoryOverride.cs
+    public DbSet<ServiceHistoryOverride> ServiceHistoryOverrides => Set<ServiceHistoryOverride>();
 
     // 2026-09-29 (SECTION 155) - "sidebar menu acces provide page" - see
     // Models/MenuAccessOverride.cs's own doc comment.
@@ -331,6 +337,15 @@ public class JobCardScannerDbContext : DbContext
             e.HasIndex(x => new { x.DealerId, x.LocationCode, x.PartNo }).IsUnique();
             e.HasOne(x => x.Dealer).WithMany().HasForeignKey(x => x.DealerId);
         });
+
+        // ----- PartStockTransfer (2026-12-04, see Models/PartStockTransfer.cs) -----
+        b.Entity<PartStockTransfer>(e =>
+        {
+            e.HasIndex(x => new { x.DealerId, x.TransferDate });
+            e.HasMany(x => x.Items).WithOne(i => i.Transfer).HasForeignKey(i => i.TransferId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<DealerLocationLock>(e => { e.ToTable("DealerLocationLocks"); });
+        b.Entity<ServiceHistoryOverride>(e => { e.ToTable("ServiceHistoryOverride"); e.HasIndex(x => x.ServiceHistoryId).IsUnique(); });
 
         // ----- PartUploadHistory (2026-12-03, see Models/PartUploadHistory.cs) -----
         b.Entity<PartUploadHistory>(e =>

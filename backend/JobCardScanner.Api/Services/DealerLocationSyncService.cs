@@ -162,6 +162,8 @@ public class DealerLocationSyncService : IDealerLocationSyncService
         foreach (var d in dealers.Where(d => !string.IsNullOrWhiteSpace(d.BaplDmsDealerCode))) dealerByCode.TryAdd(d.BaplDmsDealerCode!.Trim(), d.Id);
         foreach (var d in dealers.Where(d => !string.IsNullOrWhiteSpace(d.Code))) dealerByCode.TryAdd(d.Code.Trim(), d.Id);
 
+        // 2026-12-04: a location a DealerAdmin switched off by hand stays off, whatever the ERP says (dbo.DealerLocationLocks; empty when that table does not exist yet).
+        var locked = await DealerLocationLocks.LockedAsync(_db, ct);
         var existing = await _db.DealerLocations.ToListAsync(ct);
         var existingByCode = new Dictionary<string, DealerLocation>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in existing) existingByCode.TryAdd(e.LocationCode, e);
@@ -180,14 +182,15 @@ public class DealerLocationSyncService : IDealerLocationSyncService
             if (existingByCode.TryGetValue(r.LocCode, out var row))
             {
                 var wasActive = row.IsActive;
+                var activeNow = r.IsActive && !locked.ContainsKey(r.LocCode);
                 var changed =
                     row.DealerId != dealerId || row.DealerCode != dealerCode || row.LocationName != r.LocName || row.Address != r.Address ||
                     row.City != r.City || row.State != r.State || row.Pincode != r.Pincode || row.Gstin != r.Gstin || row.Email != r.Email ||
-                    row.Mobile != r.Mobile || row.SourceLocId != r.LocId || row.IsActive != r.IsActive || row.SourceModifiedAt != r.ModifiedAt;
+                    row.Mobile != r.Mobile || row.SourceLocId != r.LocId || row.IsActive != activeNow || row.SourceModifiedAt != r.ModifiedAt;
 
                 row.DealerId = dealerId; row.DealerCode = dealerCode; row.LocationName = r.LocName; row.Address = r.Address;
                 row.City = r.City; row.State = r.State; row.Pincode = r.Pincode; row.Gstin = r.Gstin; row.Email = r.Email;
-                row.Mobile = r.Mobile; row.SourceLocId = r.LocId; row.IsActive = r.IsActive; row.SourceModifiedAt = r.ModifiedAt;
+                row.Mobile = r.Mobile; row.SourceLocId = r.LocId; row.IsActive = activeNow; row.SourceModifiedAt = r.ModifiedAt;
                 row.LastSyncedAt = now;
 
                 if (changed) updated++;
@@ -200,7 +203,7 @@ public class DealerLocationSyncService : IDealerLocationSyncService
                 {
                     DealerId = dealerId, DealerCode = dealerCode, LocationCode = r.LocCode, LocationName = r.LocName, Address = r.Address,
                     City = r.City, State = r.State, Pincode = r.Pincode, Gstin = r.Gstin, Email = r.Email, Mobile = r.Mobile,
-                    SourceLocId = r.LocId, IsActive = r.IsActive, SourceModifiedAt = r.ModifiedAt, FirstSyncedAt = now, LastSyncedAt = now,
+                    SourceLocId = r.LocId, IsActive = r.IsActive && !locked.ContainsKey(r.LocCode), SourceModifiedAt = r.ModifiedAt, FirstSyncedAt = now, LastSyncedAt = now,
                 };
                 _db.DealerLocations.Add(created);
                 existingByCode[created.LocationCode] = created;

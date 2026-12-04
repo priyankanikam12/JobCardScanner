@@ -286,6 +286,31 @@ public class DmsBaplDataController : ControllerBase
                 rows = rows.Where(r => r.DealerCode is not null && allowedDealerCodes.Contains(r.DealerCode)).ToList();
             }
 
+            // 2026-12-04: lay hand corrections (dbo.ServiceHistoryOverride, saved by ServiceHistoryOverridesController) over the DMSBAPLDATA values. Best effort - if that table does not exist yet the
+            // page shows the DMSBAPLDATA values exactly as before.
+            try
+            {
+                var ids = rows.Select(r => r.Id).ToList();
+                if (ids.Count > 0)
+                {
+                    var overrides = (await _db.ServiceHistoryOverrides.AsNoTracking().Where(o => ids.Contains(o.ServiceHistoryId)).ToListAsync(HttpContext.RequestAborted))
+                        .ToDictionary(o => o.ServiceHistoryId);
+                    if (overrides.Count > 0)
+                        rows = rows.Select(r => overrides.TryGetValue(r.Id, out var o)
+                            ? r with
+                            {
+                                RegNo = o.RegNo ?? r.RegNo, PartyName = o.PartyName ?? r.PartyName, MobileNumber = o.MobileNumber ?? r.MobileNumber, Model = o.Model ?? r.Model,
+                                Kms = o.Kms ?? r.Kms, Technician = o.Technician ?? r.Technician, Supervisor = o.Supervisor ?? r.Supervisor, ServiceHead = o.ServiceHead ?? r.ServiceHead,
+                                JobType = o.JobType ?? r.JobType, JobStatus = o.JobStatus ?? r.JobStatus, IsEdited = true,
+                            }
+                            : r).ToList();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Service history corrections could not be read - showing the DMSBAPLDATA values.");
+            }
+
             return Ok(rows);
         }
         catch (InvalidOperationException ex)
