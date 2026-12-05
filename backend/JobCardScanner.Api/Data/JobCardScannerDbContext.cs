@@ -56,6 +56,7 @@ public class JobCardScannerDbContext : DbContext
     public DbSet<DealerLocationLock> DealerLocationLocks => Set<DealerLocationLock>();
     // 2026-12-04 Service History hand corrections - see Models/ServiceHistoryOverride.cs
     public DbSet<ServiceHistoryOverride> ServiceHistoryOverrides => Set<ServiceHistoryOverride>();
+    public DbSet<ServiceHistoryEditLog> ServiceHistoryEditLogs => Set<ServiceHistoryEditLog>();
 
     // 2026-09-29 (SECTION 155) - "sidebar menu acces provide page" - see
     // Models/MenuAccessOverride.cs's own doc comment.
@@ -346,6 +347,7 @@ public class JobCardScannerDbContext : DbContext
         });
         b.Entity<DealerLocationLock>(e => { e.ToTable("DealerLocationLocks"); });
         b.Entity<ServiceHistoryOverride>(e => { e.ToTable("ServiceHistoryOverride"); e.HasIndex(x => x.ServiceHistoryId).IsUnique(); });
+        b.Entity<ServiceHistoryEditLog>(e => { e.ToTable("ServiceHistoryEditLog"); });
 
         // ----- PartUploadHistory (2026-12-03, see Models/PartUploadHistory.cs) -----
         b.Entity<PartUploadHistory>(e =>

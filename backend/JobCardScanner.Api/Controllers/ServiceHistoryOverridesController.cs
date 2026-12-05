@@ -1,6 +1,7 @@
 using JobCardScanner.Api.Auth;
 using JobCardScanner.Api.Data;
 using JobCardScanner.Api.Models;
+using JobCardScanner.Api.Security;
 using JobCardScanner.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -39,6 +40,29 @@ public class ServiceHistoryOverridesController : ControllerBase
     private static string? Clean(string? v, int max) { var t = v?.Trim(); return string.IsNullOrEmpty(t) ? null : (t.Length > max ? t[..max] : t); }
     private static string? Diff(string? edited, string? original) => string.Equals(edited ?? "", original?.Trim() ?? "", StringComparison.Ordinal) ? null : edited;
 
+    /// <summary>GET /api/service-history-overrides/log?chassisNo=... - who changed what on this vehicle's service history (newest first). DealerAdmin sees only its own dealer's entries.</summary>
+    [HttpGet("log")]
+    public async Task<IActionResult> Log([FromQuery] string chassisNo, [FromQuery] int take = 200)
+    {
+        var ct = HttpContext.RequestAborted;
+        if (string.IsNullOrWhiteSpace(chassisNo)) return Ok(Array.Empty<object>());
+        try
+        {
+            var q = _db.ServiceHistoryEditLogs.AsNoTracking().Where(l => l.ChassisNo == chassisNo.Trim());
+            if (_currentUser.Role is not (StaffRole.CorporateAdmin or StaffRole.SystemAdmin))
+            {
+                var ownCode = _currentUser.DealerId is null ? null
+                    : await _db.Dealers.AsNoTracking().Where(d => d.Id == _currentUser.DealerId).Select(d => d.BaplDmsDealerCode).FirstOrDefaultAsync(ct);
+                if (string.IsNullOrWhiteSpace(ownCode)) return Ok(Array.Empty<object>());
+                q = q.Where(l => l.DealerCode == ownCode);
+            }
+            var list = await q.OrderByDescending(l => l.ChangedAt).Take(Math.Clamp(take, 1, 500))
+                .Select(l => new { l.Id, l.JobNo, l.FieldName, l.OldValue, l.NewValue, l.ChangedBy, l.ChangedByRole, l.ChangedAt }).ToListAsync(ct);
+            return Ok(list);
+        }
+        catch { return Ok(Array.Empty<object>()); }   // log table not created yet
+    }
+
     [HttpPut]
     public async Task<IActionResult> Save([FromBody] SaveServiceHistoryOverrideRequest req)
     {
@@ -55,7 +79,7 @@ public class ServiceHistoryOverridesController : ControllerBase
 
         try
         {
-            if (!await _db.Database.SqlQueryRaw<int>("SELECT CASE WHEN OBJECT_ID(N'dbo.ServiceHistoryOverride', N'U') IS NULL THEN 0 ELSE 1 END AS [Value]").SingleAsync(ct) == 1)
+            if (await _db.Database.SqlQueryRaw<int>("SELECT CASE WHEN OBJECT_ID(N'dbo.ServiceHistoryOverride', N'U') IS NULL THEN 0 ELSE 1 END AS [Value]").SingleAsync(ct) != 1)
                 return StatusCode(503, new { message = "Editing is not switched on yet - run the database script 2026-12-04_service_history_override.sql first." });
         }
         catch { return StatusCode(503, new { message = "Editing is not switched on yet - run the database script 2026-12-04_service_history_override.sql first." }); }
@@ -78,6 +102,14 @@ public class ServiceHistoryOverridesController : ControllerBase
         var isNew = row is null;
         row ??= new ServiceHistoryOverride { ServiceHistoryId = original.Id, DealerCode = original.DealerCode, JobNo = original.JobNo, ChassisNo = original.ChassisNo };
 
+        var eff = (string? o, string? orig) => o ?? orig?.Trim();
+        var oldVals = new Dictionary<string, string?>
+        {
+            ["Reg No"] = eff(row.RegNo, original.RegNo), ["Party Name"] = eff(row.PartyName, original.PartyName), ["Mobile"] = eff(row.MobileNumber, original.MobileNumber),
+            ["Model"] = eff(row.Model, original.Model), ["KMS"] = eff(row.Kms, original.Kms), ["Mechanic"] = eff(row.Technician, original.Technician),
+            ["Supervisor"] = eff(row.Supervisor, original.Supervisor), ["Job Head"] = eff(row.ServiceHead, original.ServiceHead), ["Job Type"] = eff(row.JobType, original.JobType),
+            ["Status"] = eff(row.JobStatus, original.JobStatus),
+        };
         var before = new { row.RegNo, row.PartyName, row.MobileNumber, row.Model, row.Kms, row.Technician, row.Supervisor, row.ServiceHead, row.JobType, row.JobStatus };
         row.RegNo = Diff(Clean(req.RegNo, 40), original.RegNo);
         row.PartyName = Diff(Clean(req.PartyName, 200), original.PartyName);
@@ -99,11 +131,35 @@ public class ServiceHistoryOverridesController : ControllerBase
         else if (isNew) return Ok(new { saved = false });                          // nothing changed on a row that never had a correction
         await _db.SaveChangesAsync(ct);
 
-        await _audit.LogAsync("ServiceHistory.Edit", "ServiceHistory", original.Id.ToString(), new
+        // 2026-12-05: field-level change log (who / role / when / old -> new) shown on the Service History page. Best effort: a missing log table never blocks the correction.
+        try
+        {
+            var newVals = new Dictionary<string, string?>
+            {
+                ["Reg No"] = eff(row.RegNo, original.RegNo), ["Party Name"] = eff(row.PartyName, original.PartyName), ["Mobile"] = eff(row.MobileNumber, original.MobileNumber),
+                ["Model"] = eff(row.Model, original.Model), ["KMS"] = eff(row.Kms, original.Kms), ["Mechanic"] = eff(row.Technician, original.Technician),
+                ["Supervisor"] = eff(row.Supervisor, original.Supervisor), ["Job Head"] = eff(row.ServiceHead, original.ServiceHead), ["Job Type"] = eff(row.JobType, original.JobType),
+                ["Status"] = eff(row.JobStatus, original.JobStatus),
+            };
+            var now = DateTime.UtcNow;
+            foreach (var (field, nv) in newVals)
+            {
+                if (string.Equals(oldVals[field] ?? "", nv ?? "", StringComparison.Ordinal)) continue;
+                _db.ServiceHistoryEditLogs.Add(new ServiceHistoryEditLog
+                {
+                    ServiceHistoryId = original.Id, DealerCode = original.DealerCode, JobNo = original.JobNo, ChassisNo = original.ChassisNo, FieldName = field,
+                    OldValue = oldVals[field], NewValue = nv, ChangedBy = _currentUser.UserName, ChangedByRole = _currentUser.Role.ToString(), ChangedAt = now,
+                });
+            }
+            await _db.SaveChangesAsync(ct);
+        }
+        catch { /* log table not created yet */ }
+
+        try { await _audit.LogAsync("ServiceHistory.Edit", "ServiceHistory", original.Id.ToString(), new
         {
             original.JobNo, original.ChassisNo, Before = before,
             After = new { row.RegNo, row.PartyName, row.MobileNumber, row.Model, row.Kms, row.Technician, row.Supervisor, row.ServiceHead, row.JobType, row.JobStatus },
-        });
+        }); } catch { /* audit is best effort */ }
         return Ok(new { saved = true, cleared = !anyOverride });
     }
 }

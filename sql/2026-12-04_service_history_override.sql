@@ -25,3 +25,22 @@ BEGIN
     );
     CREATE UNIQUE INDEX UQ_ServiceHistoryOverride_ServiceHistoryId ON dbo.ServiceHistoryOverride (ServiceHistoryId);
 END;
+
+-- 2026-12-05: change log of the Service History page - one row per field changed (who, role, when, old value, new value).
+IF OBJECT_ID(N'dbo.ServiceHistoryEditLog', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.ServiceHistoryEditLog (
+        Id               uniqueidentifier NOT NULL CONSTRAINT PK_ServiceHistoryEditLog PRIMARY KEY,
+        ServiceHistoryId int              NOT NULL,
+        DealerCode       nvarchar(30)     NULL,
+        JobNo            nvarchar(60)     NULL,
+        ChassisNo        nvarchar(60)     NULL,
+        FieldName        nvarchar(40)     NOT NULL,
+        OldValue         nvarchar(300)    NULL,
+        NewValue         nvarchar(300)    NULL,
+        ChangedBy        nvarchar(120)    NULL,
+        ChangedByRole    nvarchar(40)     NULL,
+        ChangedAt        datetime2        NOT NULL
+    );
+    CREATE INDEX IX_ServiceHistoryEditLog_Chassis ON dbo.ServiceHistoryEditLog (ChassisNo, ChangedAt DESC);
+END;

@@ -89,6 +89,11 @@ export function ServiceHistoryPage() {
   const [editing, setEditing] = useState<DmsBaplDataServiceHistory | null>(null)
   const [form, setForm] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
+  const [log, setLog] = useState<{ id: string; jobNo?: string | null; fieldName: string; oldValue?: string | null; newValue?: string | null; changedBy?: string | null; changedByRole?: string | null; changedAt: string }[]>([])
+  const loadLog = (chassis?: string | null) => {
+    if (!canEdit || !chassis) { setLog([]); return }
+    staffApi.get('/api/service-history-overrides/log', { params: { chassisNo: chassis } }).then((r) => setLog(r.data)).catch(() => setLog([]))
+  }
   const [editError, setEditError] = useState<string | null>(null)
   const EDIT_FIELDS: { key: string; label: string }[] = [
     { key: 'regNo', label: 'Reg No' }, { key: 'partyName', label: 'Party Name' }, { key: 'mobileNumber', label: 'Mobile' },
@@ -139,6 +144,7 @@ export function ServiceHistoryPage() {
       .then((r) => {
         setRows(r.data)
         setSearchedFor(term)
+        loadLog(r.data[0]?.chassisNo)
       })
       .catch((err) => {
         setRows([])
@@ -284,6 +290,28 @@ export function ServiceHistoryPage() {
             </table>
             <Pagination page={page} pageCount={pageCount} total={total} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} />
           </div>
+
+          {canEdit && (
+            <div className="card" style={{ marginTop: 12, padding: 0 }}>
+              <h3 style={{ margin: 12 }}>Change log</h3>
+              <table>
+                <thead><tr><th>When</th><th>Who</th><th>Job No</th><th>Field</th><th>Old value</th><th>New value</th></tr></thead>
+                <tbody>
+                  {log.length === 0 && <tr><td colSpan={6} className="muted">No changes recorded for this vehicle.</td></tr>}
+                  {log.map((l) => (
+                    <tr key={l.id}>
+                      <td>{new Date(l.changedAt + (l.changedAt.endsWith('Z') ? '' : 'Z')).toLocaleString('en-IN')}</td>
+                      <td>{l.changedBy ?? '—'}{l.changedByRole ? ` (${l.changedByRole})` : ''}</td>
+                      <td>{l.jobNo ?? '—'}</td>
+                      <td>{l.fieldName}</td>
+                      <td>{l.oldValue || '—'}</td>
+                      <td>{l.newValue || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </>
       )}
 
