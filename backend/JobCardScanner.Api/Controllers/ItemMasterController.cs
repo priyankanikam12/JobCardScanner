@@ -135,6 +135,21 @@ public class ItemMasterController : ControllerBase
     /// call (a few seconds to a minute depending on the row count). 409 if a sync is already running, 502 if
     /// baplfinal or the local table can't be reached (the message says which).
     /// </summary>
+    /// <summary>GET /api/item-master/last-sync - what the latest sync (since the API last started) added / changed, or 204 when none yet.</summary>
+    [HttpGet("last-sync")]
+    [Authorize(Policy = Policies.CorporateAdminUp)]
+    public IActionResult LastSync()
+    {
+        var r = LocalItemMasterService.LastResult;
+        if (r is null) return NoContent();
+        return Ok(new
+        {
+            rows = r.Rows, seconds = r.Seconds, syncedAt = r.SyncedAt,
+            addedCount = r.AddedCount, changedPartCount = r.ChangedPartCount, removedCount = r.RemovedCount, firstSync = r.FirstSync,
+            added = r.Added ?? Array.Empty<ItemMasterAddedPart>(), changes = r.Changes ?? Array.Empty<ItemMasterChange>(),
+        });
+    }
+
     [HttpPost("sync")]
     [Authorize(Policy = Policies.CorporateAdminUp)]
     public async Task<IActionResult> Sync()
@@ -146,7 +161,12 @@ public class ItemMasterController : ControllerBase
             // 2026-10-14 (push to Zoho): queue the continuing items this sync created or changed (item.created / item.updated); best-effort, never fails the sync.
             ZohoPushStore.Configure(HttpContext.RequestServices.GetRequiredService<IConfiguration>());
             await ZohoPushStore.TryEnqueueItemChangesAsync(HttpContext.RequestServices.GetRequiredService<JobCardScannerDbContext>(), before.TableExists ? before.LastSyncedAt : null, _logger, HttpContext.RequestAborted);
-            return Ok(new { rows = result.Rows, seconds = result.Seconds, syncedAt = result.SyncedAt });
+            return Ok(new
+            {
+                rows = result.Rows, seconds = result.Seconds, syncedAt = result.SyncedAt,
+                addedCount = result.AddedCount, changedPartCount = result.ChangedPartCount, removedCount = result.RemovedCount, firstSync = result.FirstSync,
+                added = result.Added ?? Array.Empty<ItemMasterAddedPart>(), changes = result.Changes ?? Array.Empty<ItemMasterChange>(),
+            });
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("already running", StringComparison.OrdinalIgnoreCase))
         {

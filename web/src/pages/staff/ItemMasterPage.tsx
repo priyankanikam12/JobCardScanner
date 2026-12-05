@@ -5,6 +5,7 @@ import { useStaffAuth } from '../../auth/StaffAuthContext'
 import type { BaplItemMaster } from '../../types'
 import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
+import { exportReportToExcel } from '../../lib/exportReport'
 import './BillPages.css'
 
 /**
@@ -26,6 +27,14 @@ import './BillPages.css'
  * catalogue every dealer searches) and the line under the title says when that last happened. An empty
  * table / a table that hasn't been created yet is reported in plain words instead of an empty grid.
  */
+
+interface SyncAdded { itemCode: string; itemName?: string | null; dlrPrice?: string | null; status?: string | null }
+interface SyncChange { itemCode: string; itemName?: string | null; field: string; oldValue?: string | null; newValue?: string | null }
+interface SyncDiff {
+  rows: number; seconds: number; syncedAt?: string
+  addedCount: number; changedPartCount: number; removedCount: number; firstSync: boolean
+  added: SyncAdded[]; changes: SyncChange[]
+}
 
 interface SyncStatus {
   tableExists: boolean
@@ -65,6 +74,13 @@ export function ItemMasterPage() {
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
+  // 2026-12-05: what the last sync added / changed
+  const [diff, setDiff] = useState<SyncDiff | null>(null)
+  const [diffTab, setDiffTab] = useState<'added' | 'changed'>('added')
+  useEffect(() => {
+    if (!canSync) return
+    staffApi.get<SyncDiff>('/api/item-master/last-sync').then((r) => { if (r.status === 200 && r.data) setDiff(r.data) }).catch(() => undefined)
+  }, [canSync])
 
   const search = () => {
     setLoading(true)
@@ -99,8 +115,9 @@ export function ItemMasterPage() {
     setSyncMsg(null)
     setSyncError(null)
     staffApi
-      .post<{ rows: number; seconds: number }>('/api/item-master/sync', undefined, { timeout: 10 * 60 * 1000 })
+      .post<SyncDiff>('/api/item-master/sync', undefined, { timeout: 10 * 60 * 1000 })
       .then((r) => {
+        setDiff(r.data); setDiffTab(r.data.addedCount > 0 ? 'added' : 'changed')
         setSyncMsg(`Synced ${r.data.rows.toLocaleString('en-IN')} spare parts from BAPL in ${r.data.seconds}s.`)
         search()
         loadStatus()
@@ -210,6 +227,48 @@ export function ItemMasterPage() {
         {syncing && <p className="muted">Copying the catalogue from BAPL - this can take up to a minute. Please keep this page open.</p>}
         {syncMsg && <p className="muted" style={{ color: '#15803d' }}>{syncMsg}</p>}
         {syncError && <p className="muted" style={{ color: '#b91c1c' }}>{syncError}</p>}
+        {canSync && diff && (
+          <div style={{ margin: '10px 0', padding: 12, border: '1px solid #bae6fd', borderRadius: 12, background: '#f0f9ff' }}>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>Last sync{diff.syncedAt ? ` - ${new Date(diff.syncedAt + (diff.syncedAt.endsWith('Z') ? '' : 'Z')).toLocaleString('en-IN')}` : ''}</div>
+            {diff.firstSync ? (
+              <p className="muted" style={{ margin: 0 }}>First sync - all {diff.rows.toLocaleString('en-IN')} parts were added, so there is nothing to compare against. The next sync will list what is new and what changed.</p>
+            ) : (
+              <>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <button type="button" className={`btn btn-sm${diffTab === 'added' ? ' btn-primary' : ''}`} onClick={() => setDiffTab('added')}>New parts ({diff.addedCount})</button>
+                  <button type="button" className={`btn btn-sm${diffTab === 'changed' ? ' btn-primary' : ''}`} onClick={() => setDiffTab('changed')}>Updated parts ({diff.changedPartCount})</button>
+                  <span className="muted" style={{ alignSelf: 'center' }}>{diff.removedCount > 0 ? `${diff.removedCount} part(s) no longer in BAPL` : ''}</span>
+                  <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto' }}
+                    onClick={() => diffTab === 'added'
+                      ? exportReportToExcel('Item_Master_New_Parts', [{ header: 'Item Code', value: (r: SyncAdded) => r.itemCode }, { header: 'Item Name', value: (r: SyncAdded) => r.itemName ?? '' }, { header: 'Dealer Price', value: (r: SyncAdded) => r.dlrPrice ?? '' }, { header: 'Status', value: (r: SyncAdded) => r.status ?? '' }], diff.added)
+                      : exportReportToExcel('Item_Master_Updated_Parts', [{ header: 'Item Code', value: (r: SyncChange) => r.itemCode }, { header: 'Item Name', value: (r: SyncChange) => r.itemName ?? '' }, { header: 'Field', value: (r: SyncChange) => r.field }, { header: 'Old value', value: (r: SyncChange) => r.oldValue ?? '' }, { header: 'New value', value: (r: SyncChange) => r.newValue ?? '' }], diff.changes)}>
+                    ⬇ Download Excel
+                  </button>
+                </div>
+                <div style={{ maxHeight: 300, overflow: 'auto', background: '#fff', borderRadius: 8 }}>
+                  {diffTab === 'added' ? (
+                    <table>
+                      <thead><tr><th>Item Code</th><th>Item Name</th><th className="text-end">Dealer Price</th><th>Status</th></tr></thead>
+                      <tbody>
+                        {diff.added.length === 0 && <tr><td colSpan={4} className="muted">No new parts in this sync.</td></tr>}
+                        {diff.added.map((r) => <tr key={r.itemCode}><td>{r.itemCode}</td><td>{r.itemName ?? '—'}</td><td className="text-end">{r.dlrPrice ?? '—'}</td><td>{r.status ?? '—'}</td></tr>)}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <table>
+                      <thead><tr><th>Item Code</th><th>Item Name</th><th>Field</th><th>Old value</th><th>New value</th></tr></thead>
+                      <tbody>
+                        {diff.changes.length === 0 && <tr><td colSpan={5} className="muted">No existing part changed in this sync.</td></tr>}
+                        {diff.changes.map((r, i) => <tr key={`${r.itemCode}-${r.field}-${i}`}><td>{r.itemCode}</td><td>{r.itemName ?? '—'}</td><td>{r.field}</td><td>{r.oldValue || '—'}</td><td><strong>{r.newValue || '—'}</strong></td></tr>)}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+                {(diff.added.length < diff.addedCount) && <p className="muted" style={{ margin: '6px 0 0' }}>Showing the first {diff.added.length} of {diff.addedCount} new parts.</p>}
+              </>
+            )}
+          </div>
+        )}
         {error && <p className="muted" style={{ color: '#b91c1c' }}>{error}</p>}
         {neverSynced && !canSync && (
           <p className="muted" style={{ color: '#b45309' }}>An admin (Corporate / System Admin) needs to click "Sync from BAPL" before items appear here.</p>

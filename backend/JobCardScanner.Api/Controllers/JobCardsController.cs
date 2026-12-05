@@ -122,6 +122,9 @@ public class JobCardsController : ControllerBase
         var isDealerAdminOrAbove = _currentUser.Role is StaffRole.DealerAdmin or StaffRole.CorporateAdmin or StaffRole.SystemAdmin;
         var isLocationRestricted = allowedLocations.Count > 0 && !isDealerAdminOrAbove;
 
+        // 2026-12-05 ("W3 - the parts of the location the job card was created at should show"): when the job card has a Service Location, only that location's Part Upload rows count and only parts uploaded there are listed.
+        var locFilter = string.IsNullOrWhiteSpace(locationCode) ? null : locationCode.Trim();
+        var codesAtLocation = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var availableQtyByCode = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);     // combined across the locations this login may access
         var stockByCode = new Dictionary<string, Dictionary<string, decimal>>(StringComparer.OrdinalIgnoreCase);
         var partUploadOnlyRows = new List<PartsCatalogRow>();
@@ -137,6 +140,7 @@ public class JobCardsController : ControllerBase
                 var allowedList = allowedLocations.ToList();
                 dealerUploadsQuery = dealerUploadsQuery.Where(p => allowedList.Contains(p.LocationCode));
             }
+            if (locFilter is not null) dealerUploadsQuery = dealerUploadsQuery.Where(p => p.LocationCode == locFilter);
             var uploads = await dealerUploadsQuery
                 .Select(p => new { p.PartNo, p.LocationCode, p.BalQty, p.Description, p.HsnSacCode, p.BillPrice, p.UploadedAt })
                 .ToListAsync(HttpContext.RequestAborted);
@@ -144,6 +148,7 @@ public class JobCardsController : ControllerBase
             foreach (var u in uploads)
             {
                 var code = u.PartNo?.Trim();
+                if (!string.IsNullOrEmpty(code)) codesAtLocation.Add(code);
                 if (string.IsNullOrEmpty(code) || !u.BalQty.HasValue) continue;
                 var loc = (u.LocationCode ?? "").Trim();
                 var bal = u.BalQty.Value;
@@ -172,12 +177,13 @@ public class JobCardsController : ControllerBase
                 .Take(2000)
                 .ToList();
             var knownCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var knownRows = new Dictionary<string, LocalItemMasterRow>(StringComparer.OrdinalIgnoreCase);   // 2026-12-05: master rows of codes hidden from the active list
             if (candidateCodes.Count > 0)
             {
                 try
                 {
                     var known = await _localItemMaster.GetByCodesAsync(candidateCodes, HttpContext.RequestAborted);
-                    if (known is not null) foreach (var k in known.Keys) knownCodes.Add(k);
+                    if (known is not null) foreach (var kv in known) { knownCodes.Add(kv.Key); knownRows[kv.Key] = kv.Value; }
                 }
                 catch (Exception ex)
                 {
@@ -186,10 +192,21 @@ public class JobCardsController : ControllerBase
             }
 
             partUploadOnlyRows = uploads
-                .Where(u => !string.IsNullOrWhiteSpace(u.PartNo) && candidateCodes.Contains(u.PartNo.Trim(), StringComparer.OrdinalIgnoreCase) && !knownCodes.Contains(u.PartNo.Trim()))
+                .Where(u => !string.IsNullOrWhiteSpace(u.PartNo) && candidateCodes.Contains(u.PartNo.Trim(), StringComparer.OrdinalIgnoreCase)
+                    // 2026-12-05 ("the part is in Part Upload but Suggest a part says it does not exist in Item Master"): a code the master marks inactive / discontinued stays hidden UNLESS this dealer actually holds stock of it (Bal Qty > 0 in Part Upload) - stock on the shelf must be billable.
+                    && (!knownCodes.Contains(u.PartNo.Trim()) || (availableQtyByCode.TryGetValue(u.PartNo.Trim(), out var heldQty) && heldQty > 0)))
                 .GroupBy(u => u.PartNo.Trim(), StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.OrderByDescending(u => u.UploadedAt).First())
-                .Select(u => new PartsCatalogRow(
+                .Select(u => knownRows.TryGetValue(u.PartNo.Trim(), out var m)
+                  ? new PartsCatalogRow(
+                    ItemCode: u.PartNo.Trim(),
+                    Description: !string.IsNullOrWhiteSpace(m.ItemName) ? m.ItemName : (m.DisplayName ?? u.Description),
+                    HsnCode: m.HsnCode ?? u.HsnSacCode,
+                    Mrp: (decimal?)m.DlrPrice,
+                    Sgst: (decimal?)m.Sgst, Cgst: (decimal?)m.Cgst, Igst: (decimal?)m.Igst,
+                    AvailableQty: (int)(availableQtyByCode.TryGetValue(u.PartNo.Trim(), out var mQty) ? mQty : 0m),
+                    StockByLocation: StockAt(u.PartNo.Trim()))
+                  : new PartsCatalogRow(
                     ItemCode: u.PartNo.Trim(),
                     Description: u.Description,
                     HsnCode: u.HsnSacCode,
@@ -224,6 +241,9 @@ public class JobCardsController : ControllerBase
                 Igst: (decimal?)i.Igst,
                 AvailableQty: (int)(availableQtyByCode.TryGetValue(i.ItemCode.Trim(), out var qty) ? qty : 0m),
                 StockByLocation: StockAt(i.ItemCode.Trim())));
+
+        if (locFilter is not null)
+            itemMasterRows = itemMasterRows.Where(r => codesAtLocation.Contains(r.ItemCode));
 
         return Ok(itemMasterRows.Concat(partUploadOnlyRows)
             .OrderByDescending(r => r.AvailableQty)

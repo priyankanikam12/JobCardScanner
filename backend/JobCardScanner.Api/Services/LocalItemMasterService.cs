@@ -46,7 +46,13 @@ public class LocalItemPricingRow
 }
 
 public record ItemMasterSyncStatus(bool TableExists, int Rows, DateTime? LastSyncedAt);
-public record ItemMasterSyncResult(int Rows, double Seconds, DateTime SyncedAt);
+/// <summary>2026-12-05: one part added by a sync (Added) - code, name, dealer price.</summary>
+public record ItemMasterAddedPart(string ItemCode, string? ItemName, string? DlrPrice, string? Status);
+/// <summary>2026-12-05: one changed value of an existing part (Field = Item Name | Display Name | HSN | Dealer Price | SGST | CGST | IGST | Type | Status).</summary>
+public record ItemMasterChange(string ItemCode, string? ItemName, string Field, string? OldValue, string? NewValue);
+public record ItemMasterSyncResult(int Rows, double Seconds, DateTime SyncedAt,
+    int AddedCount = 0, int ChangedPartCount = 0, int RemovedCount = 0, bool FirstSync = false,
+    IReadOnlyList<ItemMasterAddedPart>? Added = null, IReadOnlyList<ItemMasterChange>? Changes = null);
 
 public interface ILocalItemMasterService
 {
@@ -205,6 +211,31 @@ public class LocalItemMasterService : ILocalItemMasterService
 
     // Only one sync at a time, across requests.
     private static readonly SemaphoreSlim SyncLock = new(1, 1);
+    /// <summary>2026-12-05: what the latest sync added / changed, kept so the Item Master page can show it again after a refresh (lost when the API restarts).</summary>
+    public static ItemMasterSyncResult? LastResult { get; private set; }
+
+    private static readonly string[] CompareCols = { "ItemName", "DisplayName", "HSNCode", "Dlr_Price", "SGST", "CGST", "IGST", "Item_Type", "Status" };
+    private static readonly string[] CompareLabels = { "Item Name", "Display Name", "HSN", "Dealer Price", "SGST", "CGST", "IGST", "Type", "Status" };
+
+    private static string? NormVal(object v) => v is DBNull ? null : v is decimal d ? d.ToString("0.####") : v is double db ? db.ToString("0.####") : Convert.ToString(v)?.Trim();
+
+    /// <summary>Spare-part rows of the local C_ItemMaster as code -> the compared values (inside the sync transaction).</summary>
+    private static async Task<Dictionary<string, string?[]>> SnapshotAsync(SqlConnection dst, SqlTransaction tx, int grp, CancellationToken ct)
+    {
+        var map = new Dictionary<string, string?[]>(StringComparer.OrdinalIgnoreCase);
+        await using var cmd = new SqlCommand("SELECT [ItemCode], " + string.Join(", ", CompareCols.Select(c => $"[{c}]")) + " FROM [dbo].[C_ItemMaster] WHERE [ProductMainGroupId] = @grp", dst, tx) { CommandTimeout = 300 };
+        cmd.Parameters.Add(new SqlParameter("@grp", SqlDbType.Int) { Value = grp });
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            var code = NormVal(r.GetValue(0));
+            if (string.IsNullOrEmpty(code)) continue;
+            var vals = new string?[CompareCols.Length];
+            for (var i = 0; i < CompareCols.Length; i++) vals[i] = NormVal(r.GetValue(i + 1));
+            map[code] = vals;
+        }
+        return map;
+    }
 
     private readonly JobCardScannerDbContext _db;
     private readonly IConfiguration _config;
@@ -369,6 +400,9 @@ public class LocalItemMasterService : ILocalItemMasterService
 
             try
             {
+                // 2026-12-05 ("show which parts were added / updated after sync"): remember what the table held before it is replaced.
+                var beforeSnap = await SnapshotAsync(dst, tx, SpareMainGroupId, ct);
+
                 // Fresh copy: drop the old rows, then stream baplfinal's SPARE-PART rows straight in - one transaction, so a
                 // failure anywhere rolls back to the previous data.
                 await using (var del = new SqlCommand("DELETE FROM [dbo].[C_ItemMaster]", dst, tx) { CommandTimeout = 300 })
@@ -393,10 +427,35 @@ public class LocalItemMasterService : ILocalItemMasterService
                 await using (var count = new SqlCommand("SELECT COUNT(*) FROM [dbo].[C_ItemMaster]", dst, tx))
                     rows = Convert.ToInt32(await count.ExecuteScalarAsync(ct));
 
+                var afterSnap = await SnapshotAsync(dst, tx, SpareMainGroupId, ct);
+                var firstSync = beforeSnap.Count == 0;
+                var added = new List<ItemMasterAddedPart>(); var changes = new List<ItemMasterChange>();
+                int addedCount = 0, changedParts = 0;
+                foreach (var (code, nv) in afterSnap)
+                {
+                    if (!beforeSnap.TryGetValue(code, out var ov))
+                    {
+                        addedCount++;
+                        if (!firstSync && added.Count < 1000) added.Add(new ItemMasterAddedPart(code, nv[0], nv[3], nv[8]));
+                        continue;
+                    }
+                    var any = false;
+                    for (var i = 0; i < CompareCols.Length; i++)
+                    {
+                        if (string.Equals(ov[i] ?? "", nv[i] ?? "", StringComparison.Ordinal)) continue;
+                        any = true;
+                        if (changes.Count < 3000) changes.Add(new ItemMasterChange(code, nv[0] ?? ov[0], CompareLabels[i], ov[i], nv[i]));
+                    }
+                    if (any) changedParts++;
+                }
+                var removed = beforeSnap.Keys.Count(k => !afterSnap.ContainsKey(k));
+
                 await tx.CommitAsync(ct);
                 clock.Stop();
                 _logger.LogInformation("Item Master sync: copied {Rows} spare-part rows (ProductMainGroupId = {Grp}) from baplfinal's C_ItemMaster in {Seconds:F1}s.", rows, SpareMainGroupId, clock.Elapsed.TotalSeconds);
-                return new ItemMasterSyncResult(rows, Math.Round(clock.Elapsed.TotalSeconds, 1), DateTime.UtcNow);
+                var res = new ItemMasterSyncResult(rows, Math.Round(clock.Elapsed.TotalSeconds, 1), DateTime.UtcNow, addedCount, changedParts, removed, firstSync, added, changes);
+                LastResult = res;
+                return res;
             }
             catch
             {

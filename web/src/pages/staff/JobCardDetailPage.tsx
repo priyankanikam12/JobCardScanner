@@ -1232,7 +1232,7 @@ function PartSuggestionCard({ jc, run, estimatesLocked }: { jc: JobCardDetail; r
       const trimmed = search.trim()
       if (trimmed.length === 0) { setAvailableParts([]); setSearchError(null); return }
       // No locationCode: the quantity is the combined Part Upload balance across the locations this login may access.
-      staffApi.get<JobCardsPartsCatalogRow[]>('/api/jobcards/parts-catalog', { params: { q: trimmed } })
+      staffApi.get<JobCardsPartsCatalogRow[]>('/api/jobcards/parts-catalog', { params: { q: trimmed, locationCode: jc.baplServiceLocationCode || undefined } })
         .then(({ data }) => { setAvailableParts(data); setSearchError(null) })
         .catch((err) => {
           setAvailableParts([])
@@ -1240,7 +1240,7 @@ function PartSuggestionCard({ jc, run, estimatesLocked }: { jc: JobCardDetail; r
         })
     }, 300)
     return () => clearTimeout(handle)
-  }, [search])
+  }, [search, jc.baplServiceLocationCode])
 
   const [selectedPart, setSelectedPart] = useState<JobCardsPartsCatalogRow | null>(null)
   const q = search.trim()
