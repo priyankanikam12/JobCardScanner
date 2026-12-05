@@ -20,7 +20,7 @@ namespace JobCardScanner.Api.Services;
 // in this file is unchanged from what you pasted.
 // =====================================================================================
 
-public record PartUploadImportResult(int TotalDataRows, int Inserted, int Updated, int Unchanged, int SkippedBlank, IReadOnlyList<string> Warnings);
+public record PartUploadImportResult(int TotalDataRows, int Inserted, int Updated, int Unchanged, int SkippedBlank, IReadOnlyList<string> Warnings, int SkippedExisting = 0);
 
 /// <summary>Editable fields for one uploaded part row (the grid's own Edit button) - matches the
 /// columns actually shown in the grid (Part No/Location/Report Date/upload metadata are not
@@ -33,7 +33,7 @@ public record PartUploadUpdate(
 public interface IPartUploadService
 {
     Task<IReadOnlyList<PartUpload>> GetAsync(Guid dealerId, string? locationCode, string? search, CancellationToken ct = default, IReadOnlyList<string>? allowedLocations = null, DateOnly? dateFrom = null, DateOnly? dateTo = null);
-    Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default);
+    Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default, bool newPartsOnly = false, bool dryRun = false);
     Task<PartUpload?> UpdateAsync(Guid id, Guid dealerId, PartUploadUpdate update, CancellationToken ct = default, string? actor = null);
     Task<bool> DeleteAsync(Guid id, Guid dealerId, CancellationToken ct = default, string? actor = null);
 }
@@ -218,7 +218,7 @@ public class PartUploadService : IPartUploadService
         public ParsedPartRow Clone() => (ParsedPartRow)MemberwiseClone();
     }
 
-    public async Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default)
+    public async Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default, bool newPartsOnly = false, bool dryRun = false)
     {
         locationCode = locationCode.Trim();
         using var workbook = new XLWorkbook(excelStream);
@@ -266,7 +266,7 @@ public class PartUploadService : IPartUploadService
             .Where(p => p.DealerId == dealerId && p.LocationCode == locationCode)
             .ToDictionaryAsync(p => p.PartNo.Trim().ToUpperInvariant(), ct);
 
-        int inserted = 0, updated = 0, unchanged = 0, skipped = 0, total = 0;
+        int inserted = 0, updated = 0, unchanged = 0, skipped = 0, total = 0, skippedExisting = 0;
 
         // 2026-12-01 ("repeated Part_No: add the Bal Qty into one row, and import the details of the row with the highest Bal Qty"): the file is read first, then every Part_No that
         // appears more than once is merged into ONE row - Bal Qty and Bal Amnt are ADDED together, every other column (description, rate, HSN, group ...) comes from the repeated row that
@@ -326,6 +326,8 @@ public class PartUploadService : IPartUploadService
             var key = partNo.Trim().ToUpperInvariant();
             if (existing.TryGetValue(key, out var row))
             {
+                // 2026-12-05 ("ask: update whole stock or only add new parts"): in 'new parts only' mode a part that already exists at this location is left exactly as it is.
+                if (newPartsOnly) { skippedExisting++; continue; }
                 var changed = row.Description != desc || row.OpenBal != openBal || row.Purchase != purchase || row.Receipt != receipt
                     || row.PPurChln != pPurChln || row.Total != totalCol || row.Sale != sale || row.BrIss != brIss || row.MtrlIss != mtrlIss
                     || row.StAdj != stAdj || row.PartsChln != partsChln || row.PurReturn != purReturn || row.SaleReturn != saleReturn
@@ -369,6 +371,9 @@ public class PartUploadService : IPartUploadService
             }
         }
 
+        // 2026-12-05 ("first check how many parts in the file are new"): dryRun reads and counts exactly like a real import (Inserted = new parts, Updated = existing parts whose figures differ, Unchanged = identical) but saves nothing.
+        if (dryRun) return new PartUploadImportResult(total, inserted, updated, unchanged, skipped, warnings, skippedExisting);
+
         try
         {
             await _db.SaveChangesAsync(ct);
@@ -378,6 +383,6 @@ public class PartUploadService : IPartUploadService
             throw new InvalidOperationException($"Import failed partway through and was rolled back - no rows were changed: {ex.Message}", ex);
         }
 
-        return new PartUploadImportResult(total, inserted, updated, unchanged, skipped, warnings);
+        return new PartUploadImportResult(total, inserted, updated, unchanged, skipped, warnings, skippedExisting);
     }
 }

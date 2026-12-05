@@ -241,6 +241,8 @@ public class PartUploadImportForm
     public DateOnly? ReportDate { get; set; }
     /// <summary>2026-12-03: org-wide roles (SystemAdmin/CorporateAdmin) pick the dealer they upload for; dealer logins leave it empty.</summary>
     public Guid? DealerId { get; set; }
+    /// <summary>2026-12-05: "all" (default) updates the whole stock; "newOnly" only adds parts not yet at this location and leaves existing parts untouched.</summary>
+    public string? Mode { get; set; }
 }
 
 /// <summary>PUT /api/part-uploads/{id} body (the grid's own Edit button) - mirrors

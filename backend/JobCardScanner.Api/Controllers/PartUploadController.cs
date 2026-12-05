@@ -211,7 +211,7 @@ public class PartUploadController : ControllerBase
         try
         {
             await using var stream = form.File.OpenReadStream();
-            var result = await _partUploads.ImportAsync(stream, dealerId, form.LocationCode, form.ReportDate.Value, form.File.FileName, _currentUser.UserName, HttpContext.RequestAborted);
+            var result = await _partUploads.ImportAsync(stream, dealerId, form.LocationCode, form.ReportDate.Value, form.File.FileName, _currentUser.UserName, HttpContext.RequestAborted, newPartsOnly: string.Equals(form.Mode, "newOnly", StringComparison.OrdinalIgnoreCase), dryRun: string.Equals(form.Mode, "preview", StringComparison.OrdinalIgnoreCase));
             return Ok(result);
         }
         catch (InvalidOperationException ex)

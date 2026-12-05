@@ -256,7 +256,22 @@ export function PartUploadPage() {
     locations: new Set(rows.map((r) => r.locationCode)).size,
   }), [rows])
 
-  const handleImport = (file: File) => {
+  // 2026-12-05: choosing a file no longer uploads at once - the user first picks "update whole stock" or "only add new parts".
+  const [pendingFile, setPendingFile] = useState<File | null>(null)
+  const [preview, setPreview] = useState<PartUploadImportResult | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const checkFile = (file: File) => {
+    if (!canUpload) { setImportError('Select Date and Location before uploading.'); return }
+    setPendingFile(file); setPreview(null); setImportError(null); setImportResult(null); setPreviewing(true)
+    const form = new FormData()
+    form.append('File', file); form.append('LocationCode', uploadLocation); form.append('ReportDate', uploadDate); form.append('Mode', 'preview')
+    if (isOrgWide) form.append('DealerId', filterDealerId)
+    staffApi.post<PartUploadImportResult>('/api/part-uploads/import', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+      .then((res) => setPreview(res.data))
+      .catch((err) => { setPendingFile(null); setImportError(err?.response?.data?.message ?? 'Could not read the file - check it and try again.') })
+      .finally(() => setPreviewing(false))
+  }
+  const handleImport = (file: File, mode: 'all' | 'newOnly' = 'all') => {
     if (!canUpload) {
       setImportError('Select Date and Location before uploading.')
       return
@@ -268,6 +283,7 @@ export function PartUploadPage() {
     form.append('File', file)
     form.append('LocationCode', uploadLocation)
     form.append('ReportDate', uploadDate)
+    form.append('Mode', mode)
     if (isOrgWide) form.append('DealerId', filterDealerId)
     staffApi
       .post<PartUploadImportResult>('/api/part-uploads/import', form, { headers: { 'Content-Type': 'multipart/form-data' } })
@@ -458,7 +474,7 @@ export function PartUploadPage() {
               accept=".xlsx,.xls"
               onChange={(e) => {
                 const file = e.target.files?.[0]
-                if (file) handleImport(file)
+                if (file) checkFile(file)
                 e.target.value = ''
               }}
               disabled={importing || !canUpload}
@@ -467,15 +483,38 @@ export function PartUploadPage() {
           </div>
         </div>
         {!canUpload && <p className="muted" style={{ marginTop: 4 }}>Select {isOrgWide ? 'Dealer, ' : ''}Date and Location above to enable the file upload.</p>}
+        {previewing && <p className="muted">Checking the file…</p>}
+        {pendingFile && preview && !importing && (
+          <div style={{ margin: '12px 0', padding: 14, border: '1px solid #bae6fd', borderRadius: 12, background: '#f0f9ff' }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>File: {pendingFile.name}</div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', margin: '6px 0 12px' }}>
+              <span className="pu-chip erp">{preview.totalDataRows} rows in file</span>
+              <span className="pu-chip ok">{preview.inserted} new part(s)</span>
+              <span className="pu-chip low">{preview.updated} existing with changed figures</span>
+              <span className="pu-chip erp">{preview.unchanged} existing, no change</span>
+            </div>
+            <div className="muted" style={{ marginBottom: 10 }}>What do you want to do with this file?</div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-primary" onClick={() => { const f = pendingFile; setPendingFile(null); handleImport(f, 'all') }}>
+                Update whole stock<br /><small style={{ fontWeight: 400 }}>existing parts get the new quantities, new parts are added</small>
+              </button>
+              <button type="button" className="btn" onClick={() => { const f = pendingFile; setPendingFile(null); handleImport(f, 'newOnly') }} disabled={preview.inserted === 0} title={preview.inserted === 0 ? 'This file has no new parts' : undefined}>
+                Add only {preview.inserted} new part(s)<br /><small style={{ fontWeight: 400 }}>parts already in stock stay unchanged</small>
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => { setPendingFile(null); setPreview(null) }}>Cancel</button>
+            </div>
+          </div>
+        )}
         {importing && <p className="muted">Importing…</p>}
         {importError && <p className="error-text">{importError}</p>}
         {importResult && (
           <p className="jcs-info-text" style={{ margin: 0, padding: '10px 12px', borderRadius: 8, background: '#ecfdf3', color: '#065f46', fontSize: 13 }}>
             Imported {importResult.totalDataRows} row{importResult.totalDataRows === 1 ? '' : 's'}:{' '}
             {importResult.inserted} new, {importResult.updated} updated, {importResult.unchanged} unchanged
-            {importResult.totalDataRows - importResult.inserted - importResult.updated - importResult.unchanged > 0
-              ? `, ${importResult.totalDataRows - importResult.inserted - importResult.updated - importResult.unchanged} repeated Part_No row(s) merged into one (Bal Qty added together)`
+            {importResult.totalDataRows - importResult.inserted - importResult.updated - importResult.unchanged - (importResult.skippedExisting ?? 0) > 0
+              ? `, ${importResult.totalDataRows - importResult.inserted - importResult.updated - importResult.unchanged - (importResult.skippedExisting ?? 0)} repeated Part_No row(s) merged into one (Bal Qty added together)`
               : ' (no duplicate part numbers in the file)'}
+            {(importResult.skippedExisting ?? 0) > 0 ? `, ${importResult.skippedExisting} existing part(s) left unchanged (new-parts-only)` : ''}
             {importResult.skippedBlank > 0 ? `, ${importResult.skippedBlank} blank row(s) skipped` : ''}.
             {importResult.warnings.length > 0 && (
               <> {importResult.warnings.map((w, i) => <span key={i}> {w}</span>)}</>
