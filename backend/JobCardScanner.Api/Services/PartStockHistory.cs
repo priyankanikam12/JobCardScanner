@@ -37,9 +37,9 @@ public static class PartStockHistory
 
     /// <summary>Adds one history row (nothing when the quantity did not change, or when the table does not exist yet). Does NOT save.</summary>
     public static async Task RecordAsync(JobCardScannerDbContext db, Guid dealerId, string? locationCode, string? partNo, decimal? previous, decimal? now,
-        string changeType, string? changedBy, string? reference, CancellationToken ct = default)
+        string changeType, string? changedBy, string? reference, CancellationToken ct = default, bool force = false)
     {
-        if (previous == now) return;
+        if (previous == now && !force) return;   // force: an Excel upload is recorded even when the quantity stayed the same (2026-12-05)
         if (string.IsNullOrWhiteSpace(locationCode) || string.IsNullOrWhiteSpace(partNo)) return;
         if (!await IsReadyAsync(db, ct)) return;
         db.PartUploadHistories.Add(new PartUploadHistory

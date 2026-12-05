@@ -174,6 +174,7 @@ export function PartUploadPage() {
   const canTransfer = !isOrgWide && hasRole('DealerAdmin')
   const canManageLocations = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin')
   const [showTransfer, setShowTransfer] = useState(false)
+  const [showUpload, setShowUpload] = useState(false)
   const [transferInit, setTransferInit] = useState<{ from?: string; part?: PartUpload | null }>({})
   const [transferVersion, setTransferVersion] = useState(0)
   const [showLocations, setShowLocations] = useState(false)
@@ -344,25 +345,35 @@ export function PartUploadPage() {
     { header: 'Uploaded At', value: (r) => fmtDate(r.uploadedAt) },
   ]
 
+  const sub = showTransfer || showUpload || showLocations
+  const backToReport = () => { setShowTransfer(false); setShowUpload(false); setShowLocations(false); window.scrollTo({ top: 0 }) }
+
   return (
     <div className="jcx">
       {/* 2026-10-03 ("This 2 button shift here") - Download Excel/Download PDF moved up next to
           the page heading (top-right), out of the filter row below, per the user's annotated
           screenshot. */}
+      {/* 2026-12-05 ("after clicking Stock Transfer / Upload Excel only that data and page should show"): each button now opens its own page view (the stock report is hidden until Back). */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <h2 style={{ margin: 0 }}>Stock Report</h2>
+        <h2 style={{ margin: 0 }}>{showTransfer ? 'Stock Transfer' : showUpload ? 'Upload Excel' : showLocations ? 'Manage locations' : 'Stock Report'}</h2>
+        {sub ? (
+          <button type="button" className="btn btn-sm" onClick={backToReport}>← Back to Stock Report</button>
+        ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         {canTransfer && <button type="button" className="btn btn-primary btn-sm" onClick={() => { setTransferInit({}); setShowTransfer(true) }}>⇄ Stock Transfer</button>}
-        {workshopDealerId && canManageLocations && <button type="button" className="btn btn-sm" onClick={() => setShowLocations((v) => !v)}>{showLocations ? 'Hide locations' : '📍 Manage locations'}</button>}
+        {workshopDealerId && canManageLocations && <button type="button" className="btn btn-sm" onClick={() => setShowLocations(true)}>📍 Manage locations</button>}
+        <button type="button" className="btn btn-sm" onClick={() => setShowUpload(true)}>⬆ Upload Excel</button>
         <ReportDownloadButtons
           disabled={rows.length === 0}
           onExcel={() => exportReportToExcel('Part_Upload', columns, rows)}
           onPdf={() => exportReportToPdf('Part Upload', 'Part_Upload', columns, rows)}
         />
         </div>
+        )}
       </div>
 
       {/* 2026-12-04 KPI tiles over the current filter result */}
+      {!sub && (
       <div className="pu-tiles">
         <div className="pu-tile"><div className="pu-tile-label">Parts</div><div className="pu-tile-value">{fmtNum(kpi.parts)}</div><div className="pu-tile-sub">in this view</div></div>
         <div className="pu-tile good"><div className="pu-tile-label">Total Bal Qty</div><div className="pu-tile-value">{fmtNum(kpi.qty)}</div><div className="pu-tile-sub">units on hand</div></div>
@@ -370,19 +381,25 @@ export function PartUploadPage() {
         <div className="pu-tile warn"><div className="pu-tile-label">Out of stock</div><div className="pu-tile-value">{fmtNum(kpi.zero)}</div><div className="pu-tile-sub">parts with zero balance</div></div>
         <div className="pu-tile"><div className="pu-tile-label">Locations</div><div className="pu-tile-value">{fmtNum(kpi.locations)}</div><div className="pu-tile-sub">with stock in view</div></div>
       </div>
+      )}
 
       {showTransfer && canTransfer && (
-        <StockTransferPanel
-          key={`${transferInit.from ?? ''}-${transferInit.part?.id ?? ''}`}
-          locations={allLocations.map<TransferLocation>((l) => ({ locCode: l.locCode, locName: l.locName, isActive: l.isActive }))}
-          initialFrom={transferInit.from}
-          initialPart={transferInit.part}
-          onClose={() => setShowTransfer(false)}
-          onDone={() => { load(); setTransferVersion((v) => v + 1) }}
-        />
+        <div className="pu-subpage">
+          <StockTransferPanel
+            key={`${transferInit.from ?? ''}-${transferInit.part?.id ?? ''}`}
+            locations={allLocations.map<TransferLocation>((l) => ({ locCode: l.locCode, locName: l.locName, isActive: l.isActive }))}
+            initialFrom={transferInit.from}
+            initialPart={transferInit.part}
+            onClose={backToReport}
+            onDone={() => { load(); setTransferVersion((v) => v + 1) }}
+          />
+          <StockTransferList reloadKey={transferVersion} dealerId={isOrgWide ? filterDealerId : undefined} nameOf={(c) => allLocations.find((l) => l.locCode === c)?.locName ?? locName(c)} />
+        </div>
       )}
       {showLocations && workshopDealerId && canManageLocations && (
-        <LocationManager locations={allLocations} canManage onChanged={() => setLocVersion((v) => v + 1)} />
+        <div className="pu-subpage">
+          <LocationManager locations={allLocations} canManage onChanged={() => setLocVersion((v) => v + 1)} />
+        </div>
       )}
       {/* <p className="muted">
         Upload a Stock Summary Detail Report (.xlsx) to build a searchable parts stock table here -
@@ -391,9 +408,11 @@ export function PartUploadPage() {
         adding duplicates.
       </p> */}
 
+      {showUpload && (
+        <div className="pu-subpage card">
       {/* 2026-10-12: head office (CorporateAdmin / SystemAdmin) reads every dealer's stock here; uploading belongs to a dealer login, so the Upload card is replaced by this note. */}
       {isOrgWide && (
-        <div className="card">
+        <div className="pu-modal-section">
           <p className="muted" style={{ margin: 0 }}>
             Showing the uploaded stock of <strong>{filterDealerId ? dealerOptions.find((d) => d.id === filterDealerId)?.name ?? 'the selected dealer' : 'every dealer'}</strong>.
             Pick a dealer below to narrow it down. To upload a stock report, pick the Dealer, Location and Date in the Upload card; editing and deleting rows is still done from the dealer's own login.
@@ -401,8 +420,7 @@ export function PartUploadPage() {
         </div>
       )}
 
-      <div className="card">
-        <h3>Upload Excel</h3>
+      <div className="pu-modal-section">
         <div className="form-row">
           {isOrgWide && (
             <div className="field">
@@ -466,6 +484,10 @@ export function PartUploadPage() {
         )}
       </div>
 
+        </div>
+      )}
+
+      {!sub && (<>
       {/* ---------------- Edit card ---------------- */}
       {editing && !isOrgWide && (
         <div className="card">
@@ -579,7 +601,7 @@ export function PartUploadPage() {
                   <td onClick={(e) => e.stopPropagation()}>
                     <button className="btn btn-sm" onClick={() => openHistory(r)} title="Date, previous and new stock of this part">History</button>{' '}
                     {canTransfer && (r.balQty ?? 0) > 0 && (
-                      <><button className="btn btn-sm" onClick={() => { setTransferInit({ from: r.locationCode, part: r }); setShowTransfer(true); window.scrollTo({ top: 0, behavior: 'smooth' }) }} title="Move this part to another of your locations">Transfer</button>{' '}</>
+                      <><button className="btn btn-sm" onClick={() => { setTransferInit({ from: r.locationCode, part: r }); setShowTransfer(true); }} title="Move this part to another of your locations">Transfer</button>{' '}</>
                     )}
                     {!isOrgWide && (
                       <>
@@ -681,6 +703,7 @@ export function PartUploadPage() {
           ]}
         />
       )}
+      </>)}
     </div>
   )
 }

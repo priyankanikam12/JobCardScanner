@@ -270,7 +270,7 @@ public class PartUploadController : ControllerBase
     {
         var ct = HttpContext.RequestAborted;
         var part = await _db.PartUploads.AsNoTracking().Where(p => p.Id == id)
-            .Select(p => new { p.DealerId, p.LocationCode, p.PartNo, p.BalQty }).FirstOrDefaultAsync(ct);
+            .Select(p => new { p.DealerId, p.LocationCode, p.PartNo, p.BalQty, p.UploadedAt, p.UpdatedAt, p.UploadedBy, p.SourceFileName }).FirstOrDefaultAsync(ct);
         if (part is null) return NotFound(new { message = "That row no longer exists." });
         if (!IsOrgWideRole)
         {
@@ -291,7 +291,16 @@ public class PartUploadController : ControllerBase
             h.Id,
             changedAt = DateTime.SpecifyKind(h.ChangedAt, DateTimeKind.Utc),   // stored in UTC: the "Z" lets the browser show it in local (IST) time
             h.ChangeType, h.PreviousBalQty, h.NewBalQty, h.ChangedBy, h.Reference,
-        });
+        }).ToList();
+        // 2026-12-05: uploads made before history existed (or before this fix) left no history row. Fall back to the part's own last-upload stamp so the popup still shows when / by whom / which file it was last updated.
+        if (rows.Count == 0)
+            rows.Add(new
+            {
+                Id = Guid.Empty,
+                changedAt = DateTime.SpecifyKind(part.UpdatedAt ?? part.UploadedAt, DateTimeKind.Utc),
+                ChangeType = "Last upload (earlier history not recorded)",
+                PreviousBalQty = (decimal?)null, NewBalQty = (decimal?)part.BalQty, ChangedBy = part.UploadedBy, Reference = part.SourceFileName,
+            });
         return Ok(new { available = true, currentBalQty = part.BalQty, rows });
     }
 }

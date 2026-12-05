@@ -332,7 +332,13 @@ public class PartUploadService : IPartUploadService
                     || row.SaleChln != saleChln || row.BalQty != balQty || row.BalAmnt != balAmnt || row.QtyReqd != qtyReqd
                     || row.MinOrder != minOrder || row.BillPrice != billPrice || row.HsnSacCode != hsn || row.GroupName != group
                     || row.ItemType != itemType || row.ReportDate != reportDate;
-                if (!changed) { unchanged++; continue; }
+                if (!changed)
+                {
+                    // 2026-12-05 ("stock history not shown - I uploaded yesterday"): an upload that leaves a part's quantity as it was is still an upload - record it, and stamp who / which file / when, so the History popup shows the last upload.
+                    row.SourceFileName = fileName; row.UploadedBy = actor; row.UpdatedAt = DateTime.UtcNow;
+                    await PartStockHistory.RecordAsync(_db, dealerId, locationCode, row.PartNo, row.BalQty, row.BalQty, "Excel upload (qty unchanged)", actor, fileName, ct, force: true);
+                    unchanged++; continue;
+                }
 
                 var balBefore = row.BalQty;   // 2026-12-03 stock history: the quantity this upload replaces
                 row.Description = desc; row.OpenBal = openBal; row.Purchase = purchase; row.Receipt = receipt;
@@ -341,7 +347,7 @@ public class PartUploadService : IPartUploadService
                 row.SaleChln = saleChln; row.BalQty = balQty; row.BalAmnt = balAmnt; row.QtyReqd = qtyReqd;
                 row.MinOrder = minOrder; row.BillPrice = billPrice; row.HsnSacCode = hsn; row.GroupName = group; row.ItemType = itemType;
                 row.ReportDate = reportDate; row.SourceFileName = fileName; row.UploadedBy = actor; row.UpdatedAt = DateTime.UtcNow;
-                await PartStockHistory.RecordAsync(_db, dealerId, locationCode, row.PartNo, balBefore, balQty, "Excel upload", actor, fileName, ct);
+                await PartStockHistory.RecordAsync(_db, dealerId, locationCode, row.PartNo, balBefore, balQty, "Excel upload", actor, fileName, ct, force: true);
                 updated++;
             }
             else
