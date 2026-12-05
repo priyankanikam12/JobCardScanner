@@ -202,16 +202,6 @@ export function RepairBillListPage() {
       const { data: bill } = await staffApi.get<RepairBillDoc>(`/api/repair-bill-docs/${row.id}`)
       // 2026-12-03: warn BEFORE printing an invoice that is missing parts the job's Material Transfers issued (see lib/billMissingParts.ts).
       const missing = await partsMissingFromBill(bill)
-      if (missing.length > 0) {
-        const list = missing.slice(0, 12).map((m) => `  • ${m.code} - ${m.description} (transferred ${m.transferQty}, on this bill ${m.billQty})`).join('\n')
-        const advice = bill.status === 'Performa'
-          ? 'Open the bill with the Edit (pencil) button, click Update so these parts are saved on it, and print again.'
-          : `This bill is already ${bill.status}, so it can no longer be edited - these parts were issued after it was invoiced.`
-        if (!window.confirm(`This job's Material Transfer has ${missing.length} part(s) that are NOT on this saved bill:\n\n${list}${missing.length > 12 ? '\n  ...' : ''}\n\n${advice}\n\nPrint this invoice anyway?`)) {
-          win.close()
-          return
-        }
-      }
       // Fallback context (no linked job card, or it can't be loaded): dealer name from the signed-in
       // profile, everything else comes from the bill itself inside the builder.
       let ctx: TaxInvoiceContext = { dealerName: profile?.dealerName }
@@ -226,9 +216,21 @@ export function RepairBillListPage() {
       }
       ctx = await withInsurerBillTo(bill, ctx)   // 2026-12-01: insurance claim -> invoice in the insurer's name
       win.document.open()
-      win.document.write(buildRepairBillTaxInvoicePrintHtml(bill, ctx))
+      let html = buildRepairBillTaxInvoicePrintHtml(bill, ctx)
+      if (missing.length > 0) {
+        // Shown inside the invoice window itself (a window.confirm on this page would sit hidden behind the popup and look like "Loading invoice..." forever). Screen only, never printed.
+        const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        const rows = missing.slice(0, 12).map((m) => `<li>${esc(m.code)} - ${esc(m.description)} (transferred ${m.transferQty}, on this bill ${m.billQty})</li>`).join('')
+        const advice = bill.status === 'Performa'
+          ? 'Open the bill with the Edit button, click Update so these parts are saved, then print again.'
+          : `This bill is already ${esc(bill.status)} and cannot be edited - these parts were issued after it was invoiced.`
+        const banner = `<div style="font-family:sans-serif;background:#fff3cd;border:2px solid #d39e00;color:#533f03;padding:10px 14px;margin:8px;font-size:13px"><style>@media print{.mt-warn{display:none}}</style><b>Warning: ${missing.length} part(s) from this job's Material Transfer are NOT on this saved bill:</b><ul style="margin:6px 0 6px 18px">${rows}</ul>${advice} Automatic printing is skipped; press Ctrl+P to print anyway.</div>`
+        html = html.replace(/<body[^>]*>/i, (m) => m + banner.replace('<div ', '<div class="mt-warn" '))
+      }
+      win.document.write(html)
       win.document.close()
       win.focus()
+      if (missing.length > 0) return   // the warning is on screen in the invoice window - do not auto-print a bill that is missing parts
       // 2026-11-29 ("invoice download not working"): onload set AFTER document.close() can miss the load event, so the print dialog never opened. Print from the opener after a short delay instead.
     window.setTimeout(() => { try { win.focus(); win.print() } catch { /* window was closed */ } }, 600)
     } catch (err: unknown) {
