@@ -596,6 +596,8 @@ export interface DmsBaplDataServiceHistory {
   jobStatus?: string | null
   rowHash?: string | null
   uniqueKey?: string | null
+  /** 2026-12-04: a hand correction (Service History Edit) is laid over this row. */
+  isEdited?: boolean
 }
 
 /// One suggestion row for the Service History page's typeahead - GET
