@@ -37,6 +37,17 @@ export function JobCardsListPage() {
   const { hasRole, profile } = useStaffAuth()
   // 2026-10-12 ("on systemadmin and corporateadmin login the job card list shows who created the job card"): head-office logins get a "Created By" column after Created.
   const showCreatedBy = hasRole('CorporateAdmin', 'SystemAdmin')
+  // 2026-12-07: CorporateAdmin / SystemAdmin may delete a job card (reason mandatory; refused by the server while it has bills / transfers / an invoice).
+  const canDeleteJobCard = hasRole('CorporateAdmin', 'SystemAdmin')
+  const deleteJobCard = (jc: JobCardSummary) => {
+    const reason = window.prompt(`Delete job card ${jc.jobCardNumber}? This cannot be undone.\n\nType the reason (min 10 characters):`)
+    if (reason === null) return
+    if (reason.trim().length < 10) { alert('A reason of at least 10 characters is required.'); return }
+    staffApi
+      .delete(`/api/jobcards/${jc.id}`, { params: { reason: reason.trim() } })
+      .then(() => { setJobCards((prev) => prev.filter((x) => x.id !== jc.id)) })
+      .catch((err) => alert(err?.response?.data?.message ?? 'Could not delete this job card.'))
+  }
   const [createdByMap, setCreatedByMap] = useState<Record<string, string>>({})
   const [jobCards, setJobCards] = useState<JobCardSummary[]>([])
   // Non-null only when a real DMS problem (not "this dealer has no DMS data", which is
@@ -230,6 +241,7 @@ export function JobCardsListPage() {
                 <th>Job Card #</th><th>Customer</th><th>Vehicle</th><th>Stage</th><th>Status</th><th>Technician</th><th>Created</th>
                 {showCreatedBy && <th>Created By</th>}
                 <th>Photos</th>
+                {canDeleteJobCard && <th></th>}
               </tr>
             </thead>
             <tbody>
@@ -279,11 +291,16 @@ export function JobCardsListPage() {
                         <span className="muted">📷 0</span>
                       )}
                     </td>
+                    {canDeleteJobCard && (
+                      <td>
+                        {!isBapl && <button type="button" className="btn btn-sm" style={{ color: '#b91c1c' }} title="Delete this job card (reason required)" onClick={(e) => { e.stopPropagation(); deleteJobCard(jc) }}>Delete</button>}
+                      </td>
+                    )}
                   </tr>
                 )
               })}
               {jobCards.length === 0 && (
-                <tr><td colSpan={showCreatedBy ? 9 : 8} className="muted" style={{ textAlign: 'center', padding: 24 }}>No job cards found.</td></tr>
+                <tr><td colSpan={(showCreatedBy ? 9 : 8) + (canDeleteJobCard ? 1 : 0)} className="muted" style={{ textAlign: 'center', padding: 24 }}>No job cards found.</td></tr>
               )}
             </tbody>
           </table>

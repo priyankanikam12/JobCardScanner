@@ -1272,6 +1272,54 @@ public class JobCardsController : ControllerBase
         return Ok(item);
     }
 
+    /// <summary>
+    /// 2026-12-07 ("jobcard delete rights add for SystemAdmin and CorporateAdmin"): DELETE /api/jobcards/{id}?reason=... - removes a job card created in JobCardScanner together with its own complaints, inspections,
+    /// photos records, stage history, worklogs, QC items, estimates, parts and part / labour suggestions. CorporateAdmin and SystemAdmin only; a written reason (min 10 characters) is mandatory and the delete is audit-logged
+    /// with the job card's details. REFUSED (409) while the job still has a Repair Bill, a Material Transfer (stock already moved) or an Invoice - those must be dealt with first, otherwise stock and billing would be orphaned.
+    /// DMS (ERP) job cards are read-only for this app and cannot be deleted here.
+    /// </summary>
+    [HttpDelete("{id:guid}")]
+    [Authorize(Policy = Policies.CorporateAdminUp)]
+    public async Task<IActionResult> Delete(Guid id, [FromQuery] string? reason)
+    {
+        var ct = HttpContext.RequestAborted;
+        var why = reason?.Trim();
+        if (string.IsNullOrEmpty(why) || why.Length < 10)
+            return BadRequest(new { message = "A reason of at least 10 characters is required to delete a job card." });
+
+        var jc = await _db.JobCards.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (jc is null) return NotFound(new { message = "Job card not found." });
+
+        var bills = await _db.RepairBillDocs.Where(b => b.JobCardId == id).Select(b => b.BillNumber).ToListAsync(ct);
+        var transfers = await _db.MaterialTransferDocs.Where(m => m.JobCardId == id).CountAsync(ct);
+        var hasInvoice = await _db.Invoices.AnyAsync(i => i.JobCardId == id, ct);
+        if (bills.Count > 0 || transfers > 0 || hasInvoice)
+        {
+            var parts = new List<string>();
+            if (bills.Count > 0) parts.Add($"{bills.Count} repair bill(s) ({string.Join(", ", bills.Take(5))})");
+            if (transfers > 0) parts.Add($"{transfers} material transfer(s)");
+            if (hasInvoice) parts.Add("an invoice");
+            return Conflict(new { code = "JOBCARD_HAS_DOCUMENTS", message = $"This job card cannot be deleted because it still has {string.Join(", ", parts)}. Cancel / remove those first, then delete the job card." });
+        }
+
+        var snapshot = new { jc.JobCardNumber, jc.Status, jc.DealerId, jc.CustomerId, jc.VehicleId, jc.CreatedAt, Reason = why };
+
+        // System records that merely point at the job card (no business value on their own).
+        _db.NotificationRecords.RemoveRange(_db.NotificationRecords.Where(n => n.JobCardId == id));
+        _db.OtpRequests.RemoveRange(_db.OtpRequests.Where(o => o.JobCardId == id));
+        _db.JobCards.Remove(jc);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex)
+        {
+            return Conflict(new { code = "JOBCARD_LINKED", message = "This job card is still linked to other records and could not be deleted: " + (ex.GetBaseException().Message.Length > 200 ? ex.GetBaseException().Message[..200] : ex.GetBaseException().Message) });
+        }
+        await _audit.LogAsync("JobCard.Delete", "JobCard", id.ToString(), snapshot);
+        return Ok(new { deleted = true, jc.JobCardNumber });
+    }
+
     // ---------------- OTP-based job card closure ----------------
     [HttpPost("{id:guid}/closure/otp")]
     [Authorize(Policy = Policies.ServiceAdvisorUp)]
