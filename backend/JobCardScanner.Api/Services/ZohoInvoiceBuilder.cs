@@ -112,6 +112,9 @@ public static class ZohoInvoiceBuilder
     /// Dealer code, year and serial stay in it, so it is still unique. Null when the DMS number does not follow RB-CUS&lt;digits&gt;-&lt;yyyy&gt;-&lt;digits&gt; or the result is over 16 characters.</summary>
     public static string? ZohoInvoiceNumber(string billNumber)
     {
+        // 2026-12-10: new format RB/288/26-27/1 is already short - sent as is while it fits Zoho's 16 characters (RB/288/26-27/ is 13, so up to 999 invoices a year per dealer).
+        var nw = (billNumber ?? "").Trim();
+        if (Regex.IsMatch(nw, @"^RB/\d{3}/\d{2}-\d{2}/\d+$")) return nw.Length <= 16 ? nw : null;
         var m = Regex.Match((billNumber ?? "").Trim(), @"^RB-CUS(\d+)-(\d{4})-(\d+)$", RegexOptions.IgnoreCase);
         if (!m.Success) return null;
         var n = $"RB{m.Groups[1].Value}-{m.Groups[2].Value.Substring(2)}-{m.Groups[3].Value}";

@@ -41,6 +41,12 @@ export interface TaxInvoiceContext {
   jobType?: string | null
   jobSource?: string | null
   technician?: string | null
+  advisor?: string | null
+  odometer?: number | null
+  jobDate?: string | null
+  customerContact?: string | null
+  dealerState?: string | null
+  dealerPan?: string | null
   /** 2026-12-01: the insurer's own details (from Ledger Master) - used for the Customer Details card when the bill has an insurance company. See lib/insurerBillTo.ts. */
   insurer?: { phone?: string | null; address?: string | null; state?: string | null; city?: string | null; gstin?: string | null } | null
 }
@@ -133,209 +139,226 @@ export function buildRepairBillTaxInvoicePrintHtml(bill: RepairBillDoc, ctx: Tax
   const showIgst = hasIgst
   const showCgstSgst = hasCgst || !hasIgst
   const taxColCount = (showCgstSgst ? 2 : 0) + (showIgst ? 1 : 0)
+  const colCount = 10 + taxColCount   // Sr, Description, HSN, Rate, Disc, Disc Val, Qty, Issue, Taxable, [tax...], Net
 
-  const taxCell = (amt: unknown, pct: unknown) =>
-    `<td class="r">${invMoney(amt)}<div class="pct">@${invPct(pct)}</div></td>`
+  const taxCell = (amt: unknown, pct: unknown) => `<td class="r">${invMoney(amt)}<div class="pct">@${invPct(pct)}</div></td>`
 
-  const rows = items.map((it, i) => {
-    const issue = (it.issueType ?? '').trim()
-    const tag = issue && issue !== 'Paid' ? ` <span class="tag">[${invEsc(issue)}]</span>` : ''
-    const discount = !it.discountType || it.discountType === 'None' || !invNum(it.discountValue)
-      ? '-'
-      : it.discountType === 'Percentage' ? invPct(invDiscountPctShown(it.rate, it.qty, it.taxableAmount, it.discountValue)) : invMoney(it.discountValue)
-    return `
+  // 2026-12-10 (Open Point 13): Parts and Labour printed as separate sections, each with its own sub total (reference DMS layout).
+  let sr = 0
+  const section = (title: string, type: 'Part' | 'Labour'): { html: string; total: number } => {
+    const list = items.filter((i) => (type === 'Part' ? i.itemType !== 'Labour' : i.itemType === 'Labour'))
+    if (!list.length) return { html: '', total: 0 }
+    const body = list.map((it) => {
+      sr += 1
+      const issue = (it.issueType ?? '').trim()
+      const discPct = !it.discountType || it.discountType === 'None' || !invNum(it.discountValue)
+        ? '-'
+        : it.discountType === 'Percentage' ? invPct(invDiscountPctShown(it.rate, it.qty, it.taxableAmount, it.discountValue)) : '-'
+      const gross = invNum(it.qty) * invNum(it.rate)
+      const discVal = it.discountType === 'Amount' ? invNum(it.discountValue) : Math.max(0, gross - invNum(it.taxableAmount))
+      const showDiscVal = invNum(it.discountValue) > 0 && it.discountType && it.discountType !== 'None'
+      return `
       <tr>
-        <td class="c">${i + 1}</td>
-        <td>${invTxt(it.itemCode)}</td>
-        <td>${invTxt(it.itemDescription)}${tag}</td>
+        <td class="c">${sr}</td>
+        <td>${invTxt(it.itemCode)} - ${invTxt(it.itemDescription)}</td>
         <td>${invTxt(it.hsnCode)}</td>
-        <td class="c">${invNum(it.qty)}</td>
         <td class="r">${invMoney(it.rate)}</td>
-        <td class="r">${discount}</td>
+        <td class="r">${discPct}</td>
+        <td class="r">${showDiscVal ? invMoney(discVal) : '0.00'}</td>
+        <td class="c">${invNum(it.qty)}</td>
+        <td class="c">${issue ? invEsc(issue) : 'Paid'}</td>
         <td class="r">${invMoney(it.taxableAmount)}</td>
-        ${showCgstSgst ? taxCell(it.cgstAmount, it.cgstPct) + taxCell(it.sgstAmount, it.sgstPct) : ''}
+        ${showCgstSgst ? taxCell(it.sgstAmount, it.sgstPct) + taxCell(it.cgstAmount, it.cgstPct) : ''}
         ${showIgst ? taxCell(it.igstAmount, it.igstPct) : ''}
         <td class="r b">${invMoney(it.totalAmount)}</td>
       </tr>`
-  }).join('')
-  const itemColSpan = 8 + taxColCount + 1
+    }).join('')
+    const total = list.reduce((t, i) => t + invNum(i.totalAmount), 0)
+    return {
+      total,
+      html: `<tr class="sec"><td colspan="${colCount}">${title}</td></tr>${body}
+      <tr class="sub"><td colspan="${colCount - 1}" class="r">Sub Total of ${title}</td><td class="r">${invMoney(total)}</td></tr>`,
+    }
+  }
+  const parts = section('Parts', 'Part')
+  const labour = section('Labour', 'Labour')
 
   // ---- totals ----
-  const partTotal = items.filter((i) => i.itemType === 'Part').reduce((s, i) => s + invNum(i.totalAmount), 0)
-  const labourTotal = items.filter((i) => i.itemType === 'Labour').reduce((s, i) => s + invNum(i.totalAmount), 0)
+  const subTotal = parts.total + labour.total
   const invoiceTotal = invNum(bill.totalAmount)
-  // Anything the line items don't explain (e.g. a bill-level discount) is shown as its own row
-  // instead of silently making Part + Labour not add up to the Invoice Total.
-  const adjustment = invoiceTotal - (partTotal + labourTotal)
+  const rounded = invoiceTotal - subTotal
   const received = invNum(bill.amountReceived)
 
-  // ---- HSN summary: one row per (HSN, CGST%, SGST%, IGST%) ----
+  // ---- tax summaries ----
   type HsnRow = { hsn: string; taxable: number; cgstPct: number; cgst: number; sgstPct: number; sgst: number; igstPct: number; igst: number }
   const hsnMap = new Map<string, HsnRow>()
+  const gstMap = new Map<string, HsnRow>()
+  const addTo = (m: Map<string, HsnRow>, key: string, hsn: string, it: (typeof items)[number]) => {
+    const row = m.get(key) ?? { hsn, taxable: 0, cgstPct: invNum(it.cgstPct), cgst: 0, sgstPct: invNum(it.sgstPct), sgst: 0, igstPct: invNum(it.igstPct), igst: 0 }
+    row.taxable += invNum(it.taxableAmount); row.cgst += invNum(it.cgstAmount); row.sgst += invNum(it.sgstAmount); row.igst += invNum(it.igstAmount)
+    m.set(key, row)
+  }
   for (const it of items) {
     const hsn = (it.hsnCode ?? '').trim() || '-'
-    const key = `${hsn}|${invNum(it.cgstPct)}|${invNum(it.sgstPct)}|${invNum(it.igstPct)}`
-    const row = hsnMap.get(key) ?? {
-      hsn, taxable: 0, cgstPct: invNum(it.cgstPct), cgst: 0, sgstPct: invNum(it.sgstPct), sgst: 0, igstPct: invNum(it.igstPct), igst: 0,
-    }
-    row.taxable += invNum(it.taxableAmount)
-    row.cgst += invNum(it.cgstAmount)
-    row.sgst += invNum(it.sgstAmount)
-    row.igst += invNum(it.igstAmount)
-    hsnMap.set(key, row)
+    addTo(hsnMap, `${hsn}|${invNum(it.cgstPct)}|${invNum(it.sgstPct)}|${invNum(it.igstPct)}`, hsn, it)
+    addTo(gstMap, `${invNum(it.cgstPct)}|${invNum(it.sgstPct)}|${invNum(it.igstPct)}`, '', it)
   }
-  const hsnRows = Array.from(hsnMap.values())
-  const hsnBody = hsnRows.map((h) => `
-      <tr>
-        <td>${invEsc(h.hsn)}</td>
+  const taxRows = (m: Map<string, HsnRow>, withHsn: boolean) => {
+    const rows = Array.from(m.values())
+    const body = rows.map((h) => `
+      <tr>${withHsn ? `<td>${invEsc(h.hsn)}</td>` : `<td>${invPct(h.igstPct || h.cgstPct + h.sgstPct)}</td>`}
         <td class="r">${invMoney(h.taxable)}</td>
         <td class="r">${invPct(h.sgstPct)}</td><td class="r">${invMoney(h.sgst)}</td>
         <td class="r">${invPct(h.cgstPct)}</td><td class="r">${invMoney(h.cgst)}</td>
         <td class="r">${invPct(h.igstPct)}</td><td class="r">${invMoney(h.igst)}</td>
+        <td class="r">${invMoney(h.taxable + h.sgst + h.cgst + h.igst)}</td>
       </tr>`).join('')
-  const hsnTotal = hsnRows.reduce(
-    (t, h) => ({ taxable: t.taxable + h.taxable, sgst: t.sgst + h.sgst, cgst: t.cgst + h.cgst, igst: t.igst + h.igst }),
-    { taxable: 0, sgst: 0, cgst: 0, igst: 0 },
-  )
+    const t = rows.reduce((a, h) => ({ tx: a.tx + h.taxable, sg: a.sg + h.sgst, cg: a.cg + h.cgst, ig: a.ig + h.igst }), { tx: 0, sg: 0, cg: 0, ig: 0 })
+    return `<table class="hsn">
+    <thead><tr><th>${withHsn ? 'HSN Code' : 'GST %'}</th><th class="r">Taxable Value</th><th class="r">SGST %</th><th class="r">SGST Amt</th><th class="r">CGST %</th><th class="r">CGST Amt</th><th class="r">IGST %</th><th class="r">IGST Amt</th><th class="r">Total</th></tr></thead>
+    <tbody>${body || '<tr><td colspan="9" class="c">-</td></tr>'}</tbody>
+    <tfoot><tr><td>Total</td><td class="r">${invMoney(t.tx)}</td><td></td><td class="r">${invMoney(t.sg)}</td><td></td><td class="r">${invMoney(t.cg)}</td><td></td><td class="r">${invMoney(t.ig)}</td><td class="r">${invMoney(t.tx + t.sg + t.cg + t.ig)}</td></tr></tfoot>
+  </table>`
+  }
 
-  // ---- dealer header: only lines that actually have data ----
+  // ---- dealer header (work location details come from the job card API's invoiceHeader) ----
   const dealerLines = [
     ctx.dealerAddress && invEsc(ctx.dealerAddress),
-    ctx.dealerPhone && `Phone : ${invEsc(ctx.dealerPhone)}`,
+    ctx.dealerPhone && `Phone No. : ${invEsc(ctx.dealerPhone)}`,
     ctx.dealerEmail && `Email : ${invEsc(ctx.dealerEmail)}`,
-    ctx.dealerGstin && `GSTIN : ${invEsc(ctx.dealerGstin)}`,
+    `GSTIN NO:- ${ctx.dealerGstin ? invEsc(ctx.dealerGstin) : '-'}`,
+    ctx.dealerPan && `PAN NO:- ${invEsc(ctx.dealerPan)}`,
   ].filter(Boolean) as string[]
-  const dealerSub = !dealerLines.length && ctx.dealerCode ? `<div class="line">Dealer Code : ${invEsc(ctx.dealerCode)}</div>` : ''
+  const dealerName = String(ctx.dealerName ?? '').trim()
 
-  const customerName = ctx.customerName ?? bill.partyName
-  // 2026-12-01 (insurance claim): a bill with an insurance company is invoiced IN THE INSURER'S NAME - the vehicle owner (the insured) is printed as its own row instead.
   const insurerName = String(bill.insuranceCompanyName ?? '').trim()
   const insurer = ctx.insurer ?? null
+  const customerName = insurerName || (ctx.customerName ?? bill.partyName)
+  const cPhone = insurerName ? insurer?.phone : ctx.customerPhone
+  const cAddr = insurerName ? insurer?.address : ctx.customerAddress
+  const cCity = insurerName ? insurer?.city : ctx.customerCity
+  const cState = insurerName ? insurer?.state : ctx.customerState
+  const cGstin = insurerName ? insurer?.gstin : ctx.customerGstin
   const chassis = ctx.chassisNo ?? bill.chassisNo
   const regNo = ctx.registrationNo ?? bill.regNo
   const jobNo = ctx.jobNo ?? bill.jobCardNumber
+  const placeOfSupply = cState || ctx.dealerState || '-'
 
-  // ---- Insurance Details (2026-10-07): only when the bill has an insurance company; otherwise nothing is printed and the invoice keeps the normal format ----
-  const hasInsurance = !!String(bill.insuranceCompanyName ?? '').trim()
-  const insuranceCard = hasInsurance ? `
-  <div class="card">
-    <div class="card-title">Insurance Details</div>
-    <table class="kv kv4">
-      <tr><td class="k">Insurance Company</td><td class="v">${invTxt(bill.insuranceCompanyName)}</td><td class="k2">Policy No</td><td class="v">${invTxt(bill.policyNo)}</td></tr>
-      <tr><td class="k">Valid Till</td><td class="v">${invDate(bill.insuranceValidTill)}</td><td class="k2">Zero Depreciation</td><td class="v">${bill.zeroDepreciation ? 'Yes' : 'No'}</td></tr>
-      <tr><td class="k">Surveyor Name</td><td class="v">${invTxt(bill.surveyorName)}</td><td class="k2">Surveyor Contact</td><td class="v">${invTxt(bill.surveyorContactNumber)}</td></tr>
-      ${String(bill.insuranceDescription ?? '').trim() ? `<tr><td class="k">Remarks</td><td colspan="3">${invEsc(String(bill.insuranceDescription).trim())}</td></tr>` : ''}
-    </table>
-  </div>` : ''
+  const insuranceRows = insurerName ? `
+      <tr><td class="k">Insured (Owner)</td><td>${invTxt(ctx.customerName)}${String(ctx.customerPhone ?? '').trim() ? ` (${invEsc(String(ctx.customerPhone).trim())})` : ''}</td></tr>
+      <tr><td class="k">Policy No</td><td>${invTxt(bill.policyNo)}</td></tr>
+      <tr><td class="k">Surveyor</td><td>${invTxt(bill.surveyorName)} ${bill.surveyorContactNumber ? '(' + invEsc(bill.surveyorContactNumber) + ')' : ''}</td></tr>` : ''
+  const insuranceRight = insurerName ? `
+      <tr><td class="k">Policy Valid Till</td><td>${invDate(bill.insuranceValidTill)}</td></tr>
+      <tr><td class="k">Zero Depreciation</td><td>${bill.zeroDepreciation ? 'Yes' : 'No'}</td></tr>` : ''
 
   return `<!doctype html><html><head><meta charset="utf-8" /><title>Invoice ${invEsc(bill.billNumber)}</title>
 <style>
   *,*::before,*::after { box-sizing: border-box; }
-  body { font-family: 'Poppins', Arial, Helvetica, sans-serif; color: #374151; font-size: 12px; margin: 0; padding: 22px 26px; }
-  .co { font-size: 22px; font-weight: 600; color: #374151; margin-bottom: 6px; }
-  .line { font-size: 12.5px; line-height: 1.55; }
-  .title { text-align: center; font-size: 19px; font-weight: 600; margin: 12px 0 2px; letter-spacing: .3px; }
-  .subtitle { text-align: center; font-size: 11px; color: #6b7280; margin-bottom: 10px; }
-  .card { border: 1px solid #e5e7eb; margin-bottom: 12px; }
-  .card-title { background: #f9fafb; border-bottom: 1px solid #e5e7eb; padding: 7px 11px; font-size: 15px; font-weight: 500; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #111; font-size: 11px; margin: 0; padding: 14px 18px; }
+  .hdr { text-align: center; border: 1px solid #333; padding: 8px 10px; }
+  .co { font-size: 18px; font-weight: 700; margin-bottom: 3px; }
+  .line { font-size: 11px; line-height: 1.5; }
+  .title { text-align: center; font-size: 15px; font-weight: 700; margin: 8px 0; border: 1px solid #333; padding: 4px; background: #f2f2f2; }
+  .two { display: table; width: 100%; table-layout: fixed; border-collapse: collapse; }
+  .two > div { display: table-cell; width: 50%; border: 1px solid #333; vertical-align: top; }
   table { width: 100%; border-collapse: collapse; }
-  .kv td { padding: 3.5px 4px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
-  .kv td.k { font-weight: 600; width: 27%; color: #1f2937; }
-  .kv4 td.k { width: 17%; } .kv4 td.v { width: 33%; } .kv4 td.k2 { width: 17%; font-weight: 600; color: #1f2937; }
-  .grid th { background: #f3f4f6; color: #6b7280; font-weight: 600; font-size: 11px; padding: 8px 5px; border: 1px solid #e5e7eb; text-align: left; }
-  .grid td { padding: 6px 5px; border: 1px solid #eef0f3; font-size: 11px; vertical-align: top; }
+  .kv td { padding: 2.5px 5px; vertical-align: top; font-size: 11px; }
+  .kv td.k { font-weight: 700; width: 38%; white-space: nowrap; }
+  .kv td.nw { white-space: nowrap; }
+  .grid { margin-top: 8px; }
+  .grid th { background: #f2f2f2; font-weight: 700; font-size: 10px; padding: 5px 4px; border: 1px solid #333; text-align: left; }
+  .grid td { padding: 4px; border: 1px solid #999; font-size: 10px; vertical-align: top; }
   .grid tr { page-break-inside: avoid; }
-  .r { text-align: right; } .c { text-align: center; } .b { font-weight: 600; }
-  .pct { font-size: 9px; color: #9ca3af; }
-  .tag { color: #b45309; font-size: 10px; font-weight: 600; }
-  .words { margin: 12px 0 2px; font-size: 12.5px; }
-  .words b { color: #1f2937; }
-  .tot td { padding: 4px 4px; border-top: 1px solid #eef0f3; font-size: 12.5px; }
-  .tot td.k { font-weight: 600; color: #1f2937; }
-  .tot td.v { text-align: right; width: 22%; }
-  .tot tr.grand td { font-weight: 700; color: #111827; }
-  .h2 { font-size: 15px; font-weight: 500; margin: 14px 0 6px; break-after: avoid; page-break-after: avoid; }
+  .grid tr.sec td { background: #e8e8e8; font-weight: 700; font-size: 11px; }
+  .grid tr.sub td { font-weight: 700; background: #fafafa; }
+  .r { text-align: right; } .c { text-align: center; } .b { font-weight: 700; }
+  .pct { font-size: 8px; color: #666; }
+  .tot { width: 46%; margin-left: auto; margin-top: 6px; }
+  .tot td { padding: 3px 5px; border: 1px solid #999; font-size: 11px; } .tot td.v { text-align: right; width: 38%; }
+  .tot tr.grand td { font-weight: 700; font-size: 12px; background: #f2f2f2; }
+  .words { margin: 8px 0 2px; font-size: 11px; }
+  .h2 { font-size: 11px; font-weight: 700; margin: 10px 0 3px; break-after: avoid; page-break-after: avoid; }
+  .hsn th { background: #f2f2f2; font-size: 9.5px; padding: 4px; border: 1px solid #333; text-align: left; }
+  .hsn td { padding: 3px 4px; border: 1px solid #999; font-size: 9.5px; }
+  .hsn tfoot td { font-weight: 700; background: #fafafa; }
   .hsnwrap { break-inside: avoid; page-break-inside: avoid; }
-  .hsn th { background: #f3f4f6; color: #6b7280; font-weight: 600; font-size: 10.5px; padding: 7px 5px; border: 1px solid #e5e7eb; text-align: left; }
-  .hsn td { padding: 5px; border: 1px solid #eef0f3; font-size: 10.5px; }
-  .hsn tfoot td { font-weight: 600; background: #fafafa; }
-  .remarks { margin-top: 10px; font-size: 12.5px; min-height: 26px; }
-  .sigs { margin-top: 26px; width: 100%; } .sigs td { width: 50%; text-align: center; font-size: 12.5px; }
-  .sigline { border-top: 1.5px dashed #6b7280; width: 62%; margin: 0 auto 5px; }
-  @page { size: A4; margin: 10mm; }
-  @media print { body { padding: 0; } .card, .hsnwrap, .sigs { break-inside: avoid; page-break-inside: avoid; } }
+  .remarks { margin-top: 8px; font-size: 11px; min-height: 22px; }
+  .terms { margin-top: 6px; font-size: 9.5px; color: #333; }
+  .forco { text-align: right; margin-top: 12px; font-weight: 700; font-size: 11px; }
+  .sigs { margin-top: 34px; width: 100%; } .sigs td { width: 50%; text-align: center; font-size: 11px; }
+  .sigline { border-top: 1px solid #333; width: 62%; margin: 0 auto 4px; }
+  .thanks { text-align: center; margin-top: 14px; font-weight: 700; font-size: 11px; }
+  @page { size: A4; margin: 8mm; }
+  @media print { body { padding: 0; } .hsnwrap, .sigs { break-inside: avoid; page-break-inside: avoid; } }
 </style></head>
 <body>
-  ${ctx.dealerName && String(ctx.dealerName).trim() ? `<div class="co">${invEsc(String(ctx.dealerName).trim())}</div>` : ''}
-  ${dealerLines.map((l) => `<div class="line">${l}</div>`).join('')}${dealerSub}
-
-  <div class="title">GST TAX INVOICE</div>
-  <div class="subtitle">Invoice Date : ${invDate(bill.billDate)}</div>
-
-  <div class="card">
-    <div class="card-title">Customer Details</div>
-    <table class="kv">
-${insurerName ? `      <tr><td class="k">Customer Name</td><td>${invTxt(insurerName)}</td></tr>
-      <tr><td class="k">Phone</td><td>${invTxt(insurer?.phone)}</td></tr>
-      <tr><td class="k">Address</td><td>${invTxt(insurer?.address)}</td></tr>
-      <tr><td class="k">State</td><td>${invTxt(insurer?.state)}</td></tr>
-      <tr><td class="k">City</td><td>${invTxt(insurer?.city)}</td></tr>
-      <tr><td class="k">GSTIN</td><td>${invTxt(insurer?.gstin)}</td></tr>
-      <tr><td class="k">Insured (Vehicle Owner)</td><td>${invTxt(customerName)}${String(ctx.customerPhone ?? '').trim() ? ` (${invEsc(String(ctx.customerPhone).trim())})` : ''}</td></tr>` : `      <tr><td class="k">Customer Name</td><td>${invTxt(customerName)}</td></tr>
-      <tr><td class="k">Phone</td><td>${invTxt(ctx.customerPhone)}</td></tr>
-      <tr><td class="k">Address</td><td>${invTxt(ctx.customerAddress)}</td></tr>
-      <tr><td class="k">State</td><td>${invTxt(ctx.customerState)}</td></tr>
-      <tr><td class="k">City</td><td>${invTxt(ctx.customerCity)}</td></tr>
-      <tr><td class="k">GSTIN</td><td>${invTxt(ctx.customerGstin)}</td></tr>`}
-    </table>
+  <div class="hdr">
+    ${dealerName ? `<div class="co">${invEsc(dealerName)}</div>` : ''}
+    ${dealerLines.map((l) => `<div class="line">${l}</div>`).join('')}
   </div>
+  <div class="title">GST Tax Invoice</div>
 
-  <div class="card">
-    <div class="card-title">Vehicle Details</div>
-    <table class="kv kv4">
-      <tr><td class="k">Job No</td><td class="v">${invTxt(jobNo)}</td><td class="k2">Invoice No</td><td class="v">${invTxt(bill.billNumber)}</td></tr>
-      <tr><td class="k">Chassis No</td><td class="v">${invTxt(chassis)}</td><td class="k2">Registration No</td><td class="v">${invTxt(regNo)}</td></tr>
-      <tr><td class="k">Motor No</td><td class="v">${invTxt(ctx.motorNo)}</td><td class="k2">Model</td><td class="v">${invTxt(ctx.model)}</td></tr>
-      <tr><td class="k">Color</td><td class="v">${invTxt(ctx.color)}</td><td class="k2">Job Type</td><td class="v">${invTxt(ctx.jobType)}</td></tr>
-      <tr><td class="k">Job Source</td><td class="v">${invTxt(ctx.jobSource)}</td><td class="k2">Technician</td><td class="v">${invTxt(ctx.technician)}</td></tr>
-    </table>
+  <div class="two">
+    <div><table class="kv">
+      <tr><td class="k">Customer Name</td><td>${invTxt(customerName)}</td></tr>
+      <tr><td class="k">Contact Person</td><td>${invTxt(insurerName ? ctx.customerName : ctx.customerContact ?? ctx.customerName)}</td></tr>
+      <tr><td class="k">Contact No.</td><td>${invTxt(cPhone)}</td></tr>
+      <tr><td class="k">Address</td><td>${invTxt(cAddr)}</td></tr>
+      <tr><td class="k">City</td><td>${invTxt(cCity)}</td></tr>
+      <tr><td class="k">State</td><td>${invTxt(cState)}</td></tr>
+      <tr><td class="k">GSTIN</td><td>${invTxt(cGstin)}</td></tr>
+      <tr><td class="k">Technician</td><td>${invTxt(ctx.technician)}</td></tr>
+      <tr><td class="k">Advisor</td><td>${invTxt(ctx.advisor)}</td></tr>${insuranceRows}
+    </table></div>
+    <div><table class="kv">
+      <tr><td class="k">Invoice Number</td><td class="nw">${invTxt(bill.billNumber)}</td></tr>
+      <tr><td class="k">Invoice Date</td><td>${invDate(bill.billDate)}</td></tr>
+      <tr><td class="k">Chassis Number</td><td>${invTxt(chassis)}</td></tr>
+      <tr><td class="k">Registration Number</td><td>${invTxt(regNo)}</td></tr>
+      <tr><td class="k">Motor No.</td><td>${invTxt(ctx.motorNo)}</td></tr>
+      <tr><td class="k">Vehicle Info</td><td>${invTxt(ctx.model)}</td></tr>
+      <tr><td class="k">Color</td><td>${invTxt(ctx.color)}</td></tr>
+      <tr><td class="k">Job Card Number</td><td>${invTxt(jobNo)}</td></tr>
+      <tr><td class="k">Job Card Date</td><td>${invDate(ctx.jobDate)}</td></tr>
+      <tr><td class="k">Type of Service</td><td>${invTxt(ctx.jobType)}</td></tr>
+      <tr><td class="k">ODO Reading</td><td>${ctx.odometer != null && Number(ctx.odometer) > 0 ? invEsc(String(ctx.odometer)) + ' km' : '-'}</td></tr>
+      <tr><td class="k">Job Source</td><td>${invTxt(ctx.jobSource)}</td></tr>
+      <tr><td class="k">Place of Supply</td><td>${invTxt(placeOfSupply)}</td></tr>${insuranceRight}
+    </table></div>
   </div>
-${insuranceCard}
 
   <table class="grid">
     <thead><tr>
-      <th>Sr</th><th>Code</th><th>Description</th><th>HSN</th><th class="c">Qty</th><th class="r">Rate</th><th class="r">Discount</th><th class="r">Taxable</th>
-      ${showCgstSgst ? '<th class="r">CGST</th><th class="r">SGST</th>' : ''}${showIgst ? '<th class="r">IGST</th>' : ''}
+      <th class="c">Sr No</th><th>Part - Description</th><th>HSN Code</th><th class="r">Rate</th><th class="r">Disc.</th><th class="r">Disc. Val.</th><th class="c">Qty</th><th class="c">UOM / Issue Type</th><th class="r">Taxable Amnt</th>
+      ${showCgstSgst ? '<th class="r">SGST</th><th class="r">CGST</th>' : ''}${showIgst ? '<th class="r">IGST</th>' : ''}
       <th class="r">Net Amount</th>
     </tr></thead>
-    <tbody>${rows || `<tr><td colspan="${itemColSpan}" class="c" style="color:#9ca3af">No items on this invoice</td></tr>`}</tbody>
+    <tbody>${parts.html}${labour.html}${!parts.html && !labour.html ? `<tr><td colspan="${colCount}" class="c">No items on this invoice</td></tr>` : ''}</tbody>
   </table>
 
-  <div class="words"><b>Amount In Words :</b> ${invEsc(invoiceAmountInWords(invoiceTotal))}</div>
   <table class="tot">
-    <tr><td class="k">Part Total</td><td class="v">${invMoney(partTotal)}</td></tr>
-    <tr><td class="k">Labour Total</td><td class="v">${invMoney(labourTotal)}</td></tr>
-    ${Math.abs(adjustment) > 0.005 ? `<tr><td class="k">Bill Discount / Adjustment</td><td class="v">${invMoney(adjustment)}</td></tr>` : ''}
-    <tr class="grand"><td class="k">Invoice Total</td><td class="v">${invMoney(invoiceTotal)}</td></tr>
-    ${received > 0 ? `<tr><td class="k">Amount Received</td><td class="v">${invMoney(received)}</td></tr>
-    <tr><td class="k">Balance</td><td class="v">${invMoney(invoiceTotal - received)}</td></tr>` : ''}
+    <tr><td>Sub Total</td><td class="v">${invMoney(subTotal)}</td></tr>
+    ${Math.abs(rounded) > 0.004 ? `<tr><td>(Rounded off)</td><td class="v">${invMoney(rounded)}</td></tr>` : ''}
+    <tr class="grand"><td>Invoice Total</td><td class="v">${invMoney(invoiceTotal)}</td></tr>
+    ${received > 0 ? `<tr><td>Amount Received</td><td class="v">${invMoney(received)}</td></tr><tr><td>Balance</td><td class="v">${invMoney(invoiceTotal - received)}</td></tr>` : ''}
   </table>
+
+  <div class="words"><b>Amount in words :</b> ${invEsc(invoiceAmountInWords(invoiceTotal))}</div>
 
   <div class="hsnwrap">
-  <div class="h2">HSN Summary</div>
-  <table class="hsn">
-    <thead><tr><th>HSN</th><th class="r">Taxable Value</th><th class="r">SGST Rate</th><th class="r">SGST Amt</th><th class="r">CGST Rate</th><th class="r">CGST Amt</th><th class="r">IGST Rate</th><th class="r">IGST Amt</th></tr></thead>
-    <tbody>${hsnBody || '<tr><td colspan="8" class="c" style="color:#9ca3af">-</td></tr>'}</tbody>
-    ${hsnRows.length > 1 ? `<tfoot><tr><td>Total</td><td class="r">${invMoney(hsnTotal.taxable)}</td><td></td><td class="r">${invMoney(hsnTotal.sgst)}</td><td></td><td class="r">${invMoney(hsnTotal.cgst)}</td><td></td><td class="r">${invMoney(hsnTotal.igst)}</td></tr></tfoot>` : ''}
-  </table>
+    <div class="h2">Tax Summary HSN Wise</div>${taxRows(hsnMap, true)}
+    <div class="h2">Tax Summary GST Wise</div>${taxRows(gstMap, false)}
   </div>
 
   <div class="remarks"><b>Remarks :</b> ${bill.remarks ? invEsc(bill.remarks) : ''}</div>
-
+  <div class="terms"><b>Terms &amp; Conditions :</b> 1. Goods once sold will not be taken back. 2. Warranty as per manufacturer's policy only. 3. Subject to local jurisdiction.</div>
+  <div class="forco">For : ${invEsc(dealerName || '-')}</div>
   <table class="sigs"><tr>
     <td><div class="sigline"></div>Customer Signature</td>
     <td><div class="sigline"></div>Authorized Signatory</td>
   </tr></table>
+  <div class="thanks">THANKS VISIT AGAIN</div>
 </body></html>`
 }
 
@@ -345,7 +368,7 @@ ${insuranceCard}
  * they print as soon as the API returns them under those camelCase names, and show "-"/are omitted
  * until then - nothing is guessed or hard-coded. */
 export function taxInvoiceContextFromJobCard(jc: JobCardDetail): TaxInvoiceContext {
-  const dealer = jc.dealer as unknown as { name?: string | null; code?: string | null; address?: string | null; phone?: string | null; email?: string | null; gstin?: string | null } | null | undefined
+  const dealer = ((jc as unknown as { invoiceHeader?: unknown }).invoiceHeader ?? jc.dealer) as { name?: string | null; code?: string | null; address?: string | null; phone?: string | null; email?: string | null; gstin?: string | null } | null | undefined
   const customer = jc.customer as unknown as { state?: string | null; gstin?: string | null } | null | undefined
   const vehicle = jc.vehicle as unknown as { motorNo?: string | null } | null | undefined
   const model = [jc.vehicle?.model, jc.vehicle?.variant].filter(Boolean).join(' ').trim()
@@ -370,6 +393,10 @@ export function taxInvoiceContextFromJobCard(jc: JobCardDetail): TaxInvoiceConte
     color: jc.vehicle?.color,
     jobType: jc.baplJobType,
     jobSource: jc.baplJobSourceName,
-    technician: jc.assignedTechnicianName,
+    technician: jc.assignedTechnicianName || jc.baplTechnicianName,
+    advisor: jc.serviceAdvisor?.name,
+    odometer: jc.odometerAtCheckIn || jc.vehicle?.odometer || null,
+    jobDate: (jc as unknown as { createdAt?: string }).createdAt,
+    customerContact: jc.customer?.name,
   }
 }

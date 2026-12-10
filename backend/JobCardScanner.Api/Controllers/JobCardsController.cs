@@ -633,7 +633,14 @@ public class JobCardsController : ControllerBase
         // instruction - see List() above's matching removal and its doc comment for the full
         // reasoning. SyncClosedFromDmsAsync is left defined (now unused) in case this needs to
         // come back.
-        return Ok(Detail(jc));
+        // 2026-12-10 (Open Points 10/12 - GSTIN / dealer header on the invoice): the work location's own address/GSTIN/phone/email (DealerLocations, synced from the ERP) for the invoice header.
+        DealerLocation? loc = null;
+        if (!string.IsNullOrWhiteSpace(jc.BaplServiceLocationCode))
+        {
+            var lc = jc.BaplServiceLocationCode.Trim();
+            loc = await _db.DealerLocations.AsNoTracking().FirstOrDefaultAsync(l => l.LocationCode == lc);
+        }
+        return Ok(Detail(jc, null, loc));
     }
 
     /// <summary>
@@ -1519,7 +1526,7 @@ public class JobCardsController : ControllerBase
         Source = "BaplDms",
     };
 
-    private static object Detail(JobCard j, string? baplSyncWarning = null) => new
+    private static object Detail(JobCard j, string? baplSyncWarning = null, DealerLocation? loc = null) => new
     {
         j.Id,
         j.JobCardNumber,
@@ -1557,6 +1564,17 @@ public class JobCardsController : ControllerBase
         Customer = j.Customer,
         Vehicle = j.Vehicle,
         Dealer = j.Dealer is null ? null : new { j.Dealer.Id, j.Dealer.Name, j.Dealer.Code },
+        // Invoice header: the work location's details win, the dealer's own master data is the fallback.
+        InvoiceHeader = j.Dealer is null ? null : new
+        {
+            Name = j.Dealer.Name,
+            Code = j.Dealer.Code,
+            LocationCode = loc?.LocationCode,
+            Address = string.Join(", ", new[] { loc?.Address ?? j.Dealer.Address, loc?.City ?? j.Dealer.City, (loc?.State ?? j.Dealer.State) + (string.IsNullOrWhiteSpace(loc?.Pincode) ? "" : " - " + loc!.Pincode) }.Where(x => !string.IsNullOrWhiteSpace(x))),
+            Phone = !string.IsNullOrWhiteSpace(loc?.Mobile) ? loc!.Mobile : j.Dealer.Phone,
+            Email = !string.IsNullOrWhiteSpace(loc?.Email) ? loc!.Email : j.Dealer.Email,
+            Gstin = !string.IsNullOrWhiteSpace(loc?.Gstin) ? loc!.Gstin : j.Dealer.Gstin,
+        },
         // 2026-09-03: this job card's own dealer, resolved to DMS's own dealer code (distinct
         // from j.Dealer.Code above, which is JobCardScanner's own local code) - needed so the
         // Labour Suggestion panel's GET /api/bapl-dms/labour?dealerCode=... call can scope the new
