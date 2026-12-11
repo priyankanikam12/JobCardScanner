@@ -33,7 +33,7 @@ public record PartUploadUpdate(
 public interface IPartUploadService
 {
     Task<IReadOnlyList<PartUpload>> GetAsync(Guid dealerId, string? locationCode, string? search, CancellationToken ct = default, IReadOnlyList<string>? allowedLocations = null, DateOnly? dateFrom = null, DateOnly? dateTo = null);
-    Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default, bool newPartsOnly = false, bool dryRun = false);
+    Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default, bool newPartsOnly = false, bool dryRun = false, bool addToStock = false);
     Task<PartUpload?> UpdateAsync(Guid id, Guid dealerId, PartUploadUpdate update, CancellationToken ct = default, string? actor = null);
     Task<bool> DeleteAsync(Guid id, Guid dealerId, CancellationToken ct = default, string? actor = null);
 }
@@ -218,7 +218,7 @@ public class PartUploadService : IPartUploadService
         public ParsedPartRow Clone() => (ParsedPartRow)MemberwiseClone();
     }
 
-    public async Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default, bool newPartsOnly = false, bool dryRun = false)
+    public async Task<PartUploadImportResult> ImportAsync(Stream excelStream, Guid dealerId, string locationCode, DateOnly reportDate, string fileName, string? actor, CancellationToken ct = default, bool newPartsOnly = false, bool dryRun = false, bool addToStock = false)
     {
         locationCode = locationCode.Trim();
         using var workbook = new XLWorkbook(excelStream);
@@ -328,6 +328,24 @@ public class PartUploadService : IPartUploadService
             {
                 // 2026-12-05 ("ask: update whole stock or only add new parts"): in 'new parts only' mode a part that already exists at this location is left exactly as it is.
                 if (newPartsOnly) { skippedExisting++; continue; }
+                // 2026-12-11 ("when I upload Excel to add stock, Bal Qty and Bal Amnt must ADD to the previous - 10 + 10 = 20 - and the amount too"): add mode. Only Bal Qty and Bal Amnt are summed; the report's own movement columns
+                // (Open Bal, Purchase, Sale ...) describe one report period and are left as they were. Description / HSN / group / type / Bill Price take the file's value when the file has one.
+                if (addToStock)
+                {
+                    var addQty = balQty ?? 0m; var addAmnt = balAmnt ?? 0m;
+                    if (addQty == 0m && addAmnt == 0m) { unchanged++; continue; }
+                    var before = row.BalQty;
+                    row.BalQty = (row.BalQty ?? 0m) + addQty;
+                    row.BalAmnt = (row.BalAmnt ?? 0m) + addAmnt;
+                    if (!string.IsNullOrWhiteSpace(desc)) row.Description = desc;
+                    if (billPrice.HasValue && billPrice.Value > 0) row.BillPrice = billPrice;
+                    if (!string.IsNullOrWhiteSpace(hsn)) row.HsnSacCode = hsn;
+                    if (!string.IsNullOrWhiteSpace(group)) row.GroupName = group;
+                    if (!string.IsNullOrWhiteSpace(itemType)) row.ItemType = itemType;
+                    row.ReportDate = reportDate; row.SourceFileName = fileName; row.UploadedBy = actor; row.UpdatedAt = DateTime.UtcNow;
+                    await PartStockHistory.RecordAsync(_db, dealerId, locationCode, row.PartNo, before, row.BalQty, "Excel upload (added to stock)", actor, fileName, ct, force: true);
+                    updated++; continue;
+                }
                 var changed = row.Description != desc || row.OpenBal != openBal || row.Purchase != purchase || row.Receipt != receipt
                     || row.PPurChln != pPurChln || row.Total != totalCol || row.Sale != sale || row.BrIss != brIss || row.MtrlIss != mtrlIss
                     || row.StAdj != stAdj || row.PartsChln != partsChln || row.PurReturn != purReturn || row.SaleReturn != saleReturn

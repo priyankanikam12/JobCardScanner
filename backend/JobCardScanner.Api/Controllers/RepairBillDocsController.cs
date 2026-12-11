@@ -129,6 +129,113 @@ public class RepairBillDocsController : ControllerBase
         return Ok(bills.Select(ToRow));
     }
 
+    /// <summary>2026-12-11 (Open Point 9 - "Reports for Dealer Invoice - Line Item Wise", on /dashboard): the bills the caller may see for a period. Scope: CorporateAdmin / SystemAdmin see every dealer and every location
+    /// (optional dealerId filter); every other role sees only its own dealer, and - when its Work Area (WorkLocationCodes) is set - only bills of those locations, exactly like the job card list.
+    /// Status defaults to Billed (an issued invoice); "All" adds Performa/Cancelled. Returns null + an error result when the request is not allowed.</summary>
+    private (IQueryable<RepairBillDoc>? Query, IActionResult? Error) ScopedLineQuery(DateOnly? dateFrom, DateOnly? dateTo, string? locationCode, Guid? dealerId, string? status)
+    {
+        var myDealer = _currentUser.DealerId;
+        if (myDealer is null && !IsOrgWideRole)
+            return (null, StatusCode(403, new { message = "This login is not linked to a dealer, so it has no invoice report." }));
+
+        var to = dateTo ?? DateOnly.FromDateTime(DateTime.UtcNow.AddHours(5.5));
+        var from = dateFrom ?? to.AddDays(-30);
+        if (from > to) return (null, BadRequest(new { message = "From date is after To date." }));
+        if (to.DayNumber - from.DayNumber > 366) return (null, BadRequest(new { message = "Please select a period of at most 1 year." }));
+
+        var q = _db.RepairBillDocs.AsNoTracking().Where(r => !r.IsDeleted && r.BillDate >= from && r.BillDate <= to);
+        if (IsOrgWideRole) { if (dealerId is not null) q = q.Where(r => r.DealerId == dealerId); }
+        else
+        {
+            q = q.Where(r => r.DealerId == myDealer);
+            var allowed = _currentUser.WorkLocationCodes.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToList();
+            if (allowed.Count > 0) q = q.Where(r => r.Location != null && allowed.Contains(r.Location));
+        }
+        if (!string.IsNullOrWhiteSpace(locationCode)) { var lc = locationCode.Trim(); q = q.Where(r => r.Location == lc); }
+        if (!string.IsNullOrWhiteSpace(status) && !status.Equals("All", StringComparison.OrdinalIgnoreCase)
+            && Enum.TryParse<RepairBillDocStatus>(status, true, out var st)) q = q.Where(r => r.Status == st);
+        return (q, null);
+    }
+
+    /// <summary>GET /api/repair-bill-docs/line-items/summary - the dashboard KPI tiles: invoices, lines, taxable, tax and line total for the period, plus the locations present (for the location filter). Same scope as line-items.</summary>
+    [HttpGet("line-items/summary")]
+    public async Task<IActionResult> LineItemsSummary(
+        [FromQuery] DateOnly? dateFrom = null, [FromQuery] DateOnly? dateTo = null,
+        [FromQuery] string? locationCode = null, [FromQuery] Guid? dealerId = null, [FromQuery] string? status = "Billed")
+    {
+        var (q, err) = ScopedLineQuery(dateFrom, dateTo, locationCode, dealerId, status);
+        if (err is not null) return err;
+        try
+        {
+            var invoices = await q!.CountAsync(b => b.Items.Any());
+            var lines = await q!.SelectMany(b => b.Items).GroupBy(_ => 1)
+                .Select(g => new { Lines = g.Count(), Taxable = g.Sum(i => i.TaxableAmount), Cgst = g.Sum(i => i.CgstAmount), Sgst = g.Sum(i => i.SgstAmount), Igst = g.Sum(i => i.IgstAmount), Total = g.Sum(i => i.TotalAmount) })
+                .FirstOrDefaultAsync();
+            // the location filter is built from the period WITHOUT the chosen location, so picking one does not hide the others
+            var (qAll, _) = ScopedLineQuery(dateFrom, dateTo, null, dealerId, status);
+            // 2026-12-11: head office picks a main location (dealer) first - the dealers that have bills in this period (no dealer / location filter applied to this list)
+            object? dealers = null;
+            if (IsOrgWideRole)
+            {
+                var (qDealers, _) = ScopedLineQuery(dateFrom, dateTo, null, null, status);
+                dealers = await (from b in qDealers! join d in _db.Dealers.AsNoTracking() on b.DealerId equals d.Id
+                                 group d by new { d.Id, d.Name, d.Code, d.BaplDmsDealerCode } into g
+                                 orderby g.Key.Name
+                                 select new { id = g.Key.Id, code = g.Key.BaplDmsDealerCode ?? g.Key.Code, name = g.Key.Name }).ToListAsync();
+            }
+            var locCodes = await qAll!.Where(b => b.Location != null && b.Location != "").Select(b => b.Location!).Distinct().OrderBy(x => x).ToListAsync();
+            var locNames = await _db.DealerLocations.AsNoTracking().Where(l => locCodes.Contains(l.LocationCode)).Select(l => new { l.LocationCode, l.LocationName }).ToListAsync();
+            var locations = locCodes.Select(code => new { code, name = locNames.FirstOrDefault(l => l.LocationCode == code)?.LocationName }).ToList();
+            return Ok(new
+            {
+                invoices, lines = lines?.Lines ?? 0, taxable = lines?.Taxable ?? 0m,
+                tax = (lines?.Cgst ?? 0m) + (lines?.Sgst ?? 0m) + (lines?.Igst ?? 0m), total = lines?.Total ?? 0m, locations, dealers,
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Invoice line-item summary failed.");
+            return StatusCode(500, new { message = $"Could not build the summary: {ex.GetBaseException().Message}" });
+        }
+    }
+
+    /// <summary>GET /api/repair-bill-docs/line-items - one flat row per invoice line (part / labour) for the period (the Excel download). Read only. Scope: see <see cref="ScopedLineQuery"/>.</summary>
+    [HttpGet("line-items")]
+    public async Task<IActionResult> LineItems(
+        [FromQuery] DateOnly? dateFrom = null, [FromQuery] DateOnly? dateTo = null,
+        [FromQuery] string? locationCode = null, [FromQuery] Guid? dealerId = null, [FromQuery] string? status = "Billed")
+    {
+        var (q, err) = ScopedLineQuery(dateFrom, dateTo, locationCode, dealerId, status);
+        if (err is not null) return err;
+        try
+        {
+            var rows = await (from b in q!
+                              join d in _db.Dealers.AsNoTracking() on b.DealerId equals d.Id
+                              from jc in _db.JobCards.AsNoTracking().Where(j => j.Id == b.JobCardId).DefaultIfEmpty()
+                              from dl in _db.DealerLocations.AsNoTracking().Where(l => l.LocationCode == b.Location).DefaultIfEmpty()
+                              from i in b.Items
+                              orderby b.BillDate, b.BillNumber, i.ItemType, i.ItemCode
+                              select new
+                              {
+                                  InvoiceNo = b.BillNumber, InvoiceDate = b.BillDate, Status = b.Status.ToString(),
+                                  DealerCode = d.BaplDmsDealerCode ?? d.Code, DealerName = d.Name, Location = b.Location, LocationName = dl != null ? dl.LocationName : null,
+                                  JobCardNo = jc != null ? jc.JobCardNumber : null, Party = b.PartyName, RegNo = b.RegNo, ChassisNo = b.ChassisNo,
+                                  BillType = b.BillType, ItemType = i.ItemType.ToString(), ItemCode = i.ItemCode, Description = i.ItemDescription,
+                                  Hsn = i.HsnCode, IssueType = i.IssueType, Qty = i.Qty, Rate = i.Rate,
+                                  DiscountType = i.DiscountType, DiscountValue = i.DiscountValue,
+                                  Taxable = i.TaxableAmount, CgstPct = i.CgstPct, Cgst = i.CgstAmount, SgstPct = i.SgstPct, Sgst = i.SgstAmount,
+                                  IgstPct = i.IgstPct, Igst = i.IgstAmount, LineTotal = i.TotalAmount, InvoiceTotal = b.TotalAmount,
+                              }).Take(100001).ToListAsync();
+            if (rows.Count > 100000) return BadRequest(new { message = "More than 1,00,000 lines - please select a shorter period or one location." });
+            return Ok(rows);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Invoice line-item report failed.");
+            return StatusCode(500, new { message = $"Could not build the report: {ex.GetBaseException().Message}" });
+        }
+    }
+
     /// <summary>
     /// GET /api/repair-bill-docs/combined?party=Zomato - "this both data wants to show in 1
     /// place": this dealer's own newly-created JobCardScannerDb bills, UNION'd with the existing

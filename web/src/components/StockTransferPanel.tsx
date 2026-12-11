@@ -18,10 +18,11 @@ interface Props {
   initialFrom?: string
   initialPart?: PartUpload | null
   onClose: () => void
+  dealerId?: string                      // CorporateAdmin / SystemAdmin: the dealer whose stock is moved
   onDone: () => void                     // reload the stock grid + transfer list
 }
 
-export function StockTransferPanel({ locations, initialFrom, initialPart, onClose, onDone }: Props) {
+export function StockTransferPanel({ locations, initialFrom, initialPart, onClose, onDone, dealerId }: Props) {
   const fromOptions = locations
   const toOptions = locations.filter((l) => l.isActive)
   const [from, setFrom] = useState(initialFrom ?? '')
@@ -42,12 +43,12 @@ export function StockTransferPanel({ locations, initialFrom, initialPart, onClos
     if (!from) { setStock([]); return }
     let alive = true
     setLoadingStock(true)
-    staffApi.get<PartUpload[]>('/api/part-uploads', { params: { locationCode: from } })
+    staffApi.get<PartUpload[]>('/api/part-uploads', { params: { locationCode: from, dealerId: dealerId || undefined } })
       .then(({ data }) => { if (alive) setStock((Array.isArray(data) ? data : []).filter((r) => (r.balQty ?? 0) > 0)) })
       .catch(() => { if (alive) setStock([]) })
       .finally(() => { if (alive) setLoadingStock(false) })
     return () => { alive = false }
-  }, [from])
+  }, [from, dealerId])
   const shown = stock.filter((r) => { const t = term.trim().toLowerCase(); return !t || r.partNo.toLowerCase().includes(t) || (r.description ?? '').toLowerCase().includes(t) })
   const [pg, setPg] = useState(0)
   const PAGE = 50
@@ -77,7 +78,7 @@ export function StockTransferPanel({ locations, initialFrom, initialPart, onClos
   const save = () => {
     setSaving(true); setError(null)
     staffApi.post<{ transferNo: string; totalLines: number; totalQty: number }>('/api/part-uploads/transfers', {
-      fromLocationCode: from, toLocationCode: to, transferDate: date, remarks: remarks.trim() || null,
+      dealerId: dealerId || undefined, fromLocationCode: from, toLocationCode: to, transferDate: date, remarks: remarks.trim() || null,
       lines: lines.map((l) => ({ partNo: l.partNo, qty: Number(l.qty) })),
     })
       .then(({ data }) => { setDone(`Transfer ${data.transferNo} saved - ${data.totalLines} part(s), ${fmt(data.totalQty)} qty moved.`); setLines([]); onDone() })

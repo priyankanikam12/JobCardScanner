@@ -211,7 +211,7 @@ public class PartUploadController : ControllerBase
         try
         {
             await using var stream = form.File.OpenReadStream();
-            var result = await _partUploads.ImportAsync(stream, dealerId, form.LocationCode, form.ReportDate.Value, form.File.FileName, _currentUser.UserName, HttpContext.RequestAborted, newPartsOnly: string.Equals(form.Mode, "newOnly", StringComparison.OrdinalIgnoreCase), dryRun: string.Equals(form.Mode, "preview", StringComparison.OrdinalIgnoreCase));
+            var result = await _partUploads.ImportAsync(stream, dealerId, form.LocationCode, form.ReportDate.Value, form.File.FileName, _currentUser.UserName, HttpContext.RequestAborted, newPartsOnly: string.Equals(form.Mode, "newOnly", StringComparison.OrdinalIgnoreCase), addToStock: string.Equals(form.Mode, "add", StringComparison.OrdinalIgnoreCase), dryRun: string.Equals(form.Mode, "preview", StringComparison.OrdinalIgnoreCase));
             return Ok(result);
         }
         catch (InvalidOperationException ex)
@@ -231,12 +231,21 @@ public class PartUploadController : ControllerBase
     ///
     /// 2026-09-29 (SECTION 161): explicit [Authorize] added - see Import's own note above for why
     /// (class-level gate removed, access unchanged by the 2026-10-03 Get()-only widening above).</summary>
+    /// <summary>2026-12-11: the dealer an Edit / Delete applies to - the caller's own dealer, or (CorporateAdmin / SystemAdmin, who have none) the dealer that owns the row.</summary>
+    private async Task<Guid?> RowDealerAsync(Guid rowId)
+    {
+        if (_currentUser.DealerId is { } own) return own;
+        if (!IsOrgWideRole) return null;
+        return await _db.PartUploads.AsNoTracking().Where(p => p.Id == rowId).Select(p => (Guid?)p.DealerId).FirstOrDefaultAsync(HttpContext.RequestAborted);
+    }
+
     [HttpPut("{id:guid}")]
     [Authorize(Policy = Policies.PartsUserUp)]
     public async Task<IActionResult> Update(Guid id, [FromBody] PartUploadUpdateRequest request)
     {
-        if (_currentUser.DealerId is not { } dealerId)
-            return BadRequest(new { message = "Your login isn't linked to a dealer - Part Upload is scoped per dealer." });
+        var dealerOrNull = await RowDealerAsync(id);
+        if (dealerOrNull is not { } dealerId)
+            return IsOrgWideRole ? NotFound(new { message = "That row no longer exists." }) : BadRequest(new { message = "Your login isn't linked to a dealer - Part Upload is scoped per dealer." });
 
         var update = new PartUploadUpdate(
             request.Description, request.BalQty, request.BalAmnt, request.BillPrice,
@@ -252,8 +261,9 @@ public class PartUploadController : ControllerBase
     [Authorize(Policy = Policies.PartsUserUp)]
     public async Task<IActionResult> Delete(Guid id)
     {
-        if (_currentUser.DealerId is not { } dealerId)
-            return BadRequest(new { message = "Your login isn't linked to a dealer - Part Upload is scoped per dealer." });
+        var dealerOrNull = await RowDealerAsync(id);
+        if (dealerOrNull is not { } dealerId)
+            return IsOrgWideRole ? NotFound(new { message = "That row no longer exists." }) : BadRequest(new { message = "Your login isn't linked to a dealer - Part Upload is scoped per dealer." });
 
         var deleted = await _partUploads.DeleteAsync(id, dealerId, HttpContext.RequestAborted, _currentUser.UserName);
         return deleted ? NoContent() : NotFound(new { message = "That row no longer exists." });

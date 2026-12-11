@@ -21,7 +21,7 @@ public class JobCardNumberingService : IJobCardNumberingService
 
     public Task<string> NextEstimateNumberAsync(Guid dealerId) => NextAsync(dealerId, "Estimate", "EST");
     public Task<string> NextInvoiceNumberAsync(Guid dealerId) => NextAsync(dealerId, "Invoice", "INV");
-    public Task<string> NextRepairBillNumberAsync(Guid dealerId) => NextFyNumberAsync(dealerId, "RepairBillDoc", "RB");
+    public Task<string> NextRepairBillNumberAsync(Guid dealerId) => NextYearNumberAsync(dealerId, "RepairBillDoc", "RB");
     public Task<string> NextMaterialTransferNumberAsync(Guid dealerId) => NextAsync(dealerId, "MaterialTransferDoc", "MT");
 
     /// <summary>
@@ -71,17 +71,17 @@ public class JobCardNumberingService : IJobCardNumberingService
         throw new InvalidOperationException($"Could not allocate a job card number for dealer {dealerId} after several attempts.");
     }
 
-    /// <summary>2026-12-10 (Open Point 11 - invoice no too long): RB/{last 3 digits of dealer code}/{FY e.g. 26-27}/{sequence from 1, no padding}, e.g. "RB/288/26-27/1".
-    /// One counter per dealer per financial year (CounterType "RepairBillDoc-FY26-27"), so it restarts at 1 every 1 April without a schema change. Older RB-CUS0288-2026-000123 bills keep their number.</summary>
-    private async Task<string> NextFyNumberAsync(Guid dealerId, string counterBase, string prefix)
+    /// <summary>2026-12-11 (Open Point 11 - invoice no too long): RB/{last 3 digits of dealer code}/{2-digit calendar year}/{sequence from 1, no padding}, e.g. "RB/288/26/1".
+    /// One counter per dealer per calendar year (CounterType "RepairBillDoc-Y26"), so the sequence restarts at 1 on 1 January (RB/288/27/1) without a schema change.</summary>
+    private async Task<string> NextYearNumberAsync(Guid dealerId, string counterBase, string prefix)
     {
         var dealer = await _db.Dealers.AsNoTracking().FirstOrDefaultAsync(d => d.Id == dealerId);
         var dealerCode = dealer?.BaplDmsDealerCode ?? dealer?.Code ?? "000";
         var digitsOnly = new string(dealerCode.Where(char.IsDigit).ToArray());
         var last3Source = digitsOnly.Length > 0 ? digitsOnly : dealerCode;
         var last3 = last3Source.Length >= 3 ? last3Source[^3..] : last3Source.PadLeft(3, '0');
-        var fyLabel = CurrentIndianFinancialYearLabel();
-        var counterType = $"{counterBase}-FY{fyLabel}";
+        var yy = (IndianNow().Year % 100).ToString("D2");
+        var counterType = $"{counterBase}-Y{yy}";
 
         for (var attempt = 0; attempt < 5; attempt++)
         {
@@ -95,7 +95,7 @@ public class JobCardNumberingService : IJobCardNumberingService
                 }
                 counter.CurrentValue++;
                 await _db.SaveChangesAsync();
-                return $"{prefix}/{last3}/{fyLabel}/{counter.CurrentValue}";
+                return $"{prefix}/{last3}/{yy}/{counter.CurrentValue}";
             }
             catch (DbUpdateConcurrencyException)
             {

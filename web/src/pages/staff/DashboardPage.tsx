@@ -10,6 +10,7 @@ import { NAV_ITEMS, useMenuAccess } from '../../components/StaffLayout'
 import type { CorporateDashboardData, CorporateDashboardFilters, DashboardKpis } from '../../types'
 // import { isReportDealer } from '../../lib/reportDealers'
 import type { DealerStageSummary } from '../../lib/dealerRoleReportExport'
+import { DealerInvoiceLineReport } from '../../components/DealerInvoiceLineReport'
 import './DashboardPage.css'
 
 // Every sidebar destination as its own card (landing page to the whole app). Reuses StaffLayout's own NAV_ITEMS so role-gating cannot drift from the sidebar; Dashboard itself is excluded.
@@ -246,6 +247,8 @@ function DealerDashboard() {
         <SectionHead title="All Pages" sub="Every page you have access to, in one place." />
         <PageTiles pages={ALL_PAGES.filter(isVisibleForCurrentRole)} />
       </section>
+
+      <DealerInvoiceLineReport />
 
       {/* Revenue (Paid Invoices) / Avg. Service Time / Customer Satisfaction tiles stay switched off, as before (kpis.revenuePaidInvoices, kpis.avgTurnaroundHours, kpis.csat are still on the response). */}
 
@@ -489,6 +492,8 @@ function CorporateDashboard() {
         {/* SECTION 171: same isVisibleForCurrentRole check as the sidebar and the Dealer Dashboard grid */}
         <PageTiles pages={ALL_PAGES.filter(isVisibleForCurrentRole)} />
       </section>
+
+      <DealerInvoiceLineReport />
 
       <section className="dsh-panel dsh-filters">
         <span className="dsh-filters-label">Filters</span>

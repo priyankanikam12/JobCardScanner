@@ -41,7 +41,7 @@ public class PartStockTransferController : ControllerBase
     private bool IsOrgWideRole => _currentUser.Role is StaffRole.CorporateAdmin or StaffRole.SystemAdmin;
 
     public record TransferLine(string PartNo, decimal Qty);
-    public record CreateTransferRequest(string FromLocationCode, string ToLocationCode, DateOnly TransferDate, string? Remarks, List<TransferLine> Lines);
+    public record CreateTransferRequest(string FromLocationCode, string ToLocationCode, DateOnly TransferDate, string? Remarks, List<TransferLine> Lines, Guid? DealerId = null);
 
     private async Task<bool> TablesReadyAsync(CancellationToken ct)
     {
@@ -59,8 +59,10 @@ public class PartStockTransferController : ControllerBase
     public async Task<IActionResult> Create([FromBody] CreateTransferRequest req)
     {
         var ct = HttpContext.RequestAborted;
-        if (_currentUser.DealerId is not { } dealerId)
-            return BadRequest(new { message = "Stock transfer is done from a dealer login - your login is not linked to a dealer." });
+        // 2026-12-11: CorporateAdmin / SystemAdmin transfer stock inside the dealer they pick (req.DealerId); every other login uses its own dealer.
+        var dealerOrNull = _currentUser.DealerId ?? (IsOrgWideRole ? req?.DealerId : null);
+        if (dealerOrNull is not { } dealerId)
+            return BadRequest(new { message = IsOrgWideRole ? "Select the dealer first." : "Stock transfer is done from a dealer login - your login is not linked to a dealer." });
         if (req is null || req.Lines is null || req.Lines.Count == 0)
             return BadRequest(new { message = "Add at least one part to transfer." });
         if (req.Lines.Count > 500) return BadRequest(new { message = "A transfer can carry at most 500 parts - split it into two transfers." });
@@ -78,7 +80,7 @@ public class PartStockTransferController : ControllerBase
             return StatusCode(503, new { message = "Stock transfer is not switched on yet - run the database script 2026-12-04_stock_transfer_and_location_lock.sql first." });
 
         var allowed = _currentUser.WorkLocationCodes.ToList();
-        if (!WorkArea.Allows(allowed, from) || !WorkArea.Allows(allowed, to))
+        if (!IsOrgWideRole && (!WorkArea.Allows(allowed, from) || !WorkArea.Allows(allowed, to)))
             return StatusCode(403, new { message = "You can only transfer stock between locations in your own Work Area." });
 
         var locs = await _db.DealerLocations.AsNoTracking()
@@ -136,7 +138,8 @@ public class PartStockTransferController : ControllerBase
             var s = srcBy[pn];
             var srcBefore = s.BalQty ?? 0;
             var unitAmount = srcBefore > 0 && s.BalAmnt.HasValue ? s.BalAmnt.Value / srcBefore : (decimal?)null;
-            var movedAmount = unitAmount.HasValue ? decimal.Round(unitAmount.Value * qty, 2) : (decimal?)null;
+            // moving the whole balance moves the whole amount (no rounding residue left behind); a part-quantity moves qty x average unit amount
+            var movedAmount = qty >= srcBefore && s.BalAmnt.HasValue ? s.BalAmnt.Value : unitAmount.HasValue ? decimal.Round(unitAmount.Value * qty, 2) : (decimal?)null;
 
             s.BalQty = srcBefore - qty;
             if (movedAmount.HasValue) s.BalAmnt = (s.BalAmnt ?? 0) - movedAmount.Value;

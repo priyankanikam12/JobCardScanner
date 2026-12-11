@@ -171,7 +171,8 @@ export function PartUploadPage() {
       .catch(() => setAllLocations([]))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workshopDealerId, locVersion, profile?.workLocationCodes])
-  const canTransfer = !isOrgWide && hasRole('DealerAdmin')
+  const canTransfer = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin')   // 2026-12-11: head office too (picks the dealer first)
+  const transferReady = !isOrgWide || !!filterDealerId
   const canManageLocations = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin')
   const [showTransfer, setShowTransfer] = useState(false)
   const [showUpload, setShowUpload] = useState(false)
@@ -271,7 +272,7 @@ export function PartUploadPage() {
       .catch((err) => { setPendingFile(null); setImportError(err?.response?.data?.message ?? 'Could not read the file - check it and try again.') })
       .finally(() => setPreviewing(false))
   }
-  const handleImport = (file: File, mode: 'all' | 'newOnly' = 'all') => {
+  const handleImport = (file: File, mode: 'all' | 'newOnly' | 'add' = 'all') => {
     if (!canUpload) {
       setImportError('Select Date and Location before uploading.')
       return
@@ -376,7 +377,7 @@ export function PartUploadPage() {
           <button type="button" className="btn btn-sm" onClick={backToReport}>← Back to Stock Report</button>
         ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        {canTransfer && <button type="button" className="btn btn-primary btn-sm" onClick={() => { setTransferInit({}); setShowTransfer(true) }}>⇄ Stock Transfer</button>}
+        {canTransfer && <button type="button" className="btn btn-primary btn-sm" disabled={!transferReady} title={transferReady ? undefined : 'Select a dealer first'} onClick={() => { setTransferInit({}); setShowTransfer(true) }}>⇄ Stock Transfer</button>}
         {workshopDealerId && canManageLocations && <button type="button" className="btn btn-sm" onClick={() => setShowLocations(true)}>📍 Manage locations</button>}
         <button type="button" className="btn btn-sm" onClick={() => setShowUpload(true)}>⬆ Upload Excel</button>
         <ReportDownloadButtons
@@ -406,6 +407,7 @@ export function PartUploadPage() {
             locations={allLocations.map<TransferLocation>((l) => ({ locCode: l.locCode, locName: l.locName, isActive: l.isActive }))}
             initialFrom={transferInit.from}
             initialPart={transferInit.part}
+            dealerId={isOrgWide ? filterDealerId : undefined}
             onClose={backToReport}
             onDone={() => { load(); setTransferVersion((v) => v + 1) }}
           />
@@ -495,8 +497,14 @@ export function PartUploadPage() {
             </div>
             <div className="muted" style={{ marginBottom: 10 }}>What do you want to do with this file?</div>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-primary" onClick={() => { const f = pendingFile; setPendingFile(null); handleImport(f, 'all') }}>
-                Update whole stock<br /><small style={{ fontWeight: 400 }}>existing parts get the new quantities, new parts are added</small>
+              <button type="button" className="btn btn-primary" onClick={() => {
+                if (!window.confirm('The Bal Qty and Bal Amnt in this file will be ADDED to the stock already here (e.g. 10 + 10 = 20). Uploading the same file twice doubles the stock. Continue?')) return
+                const f = pendingFile; setPendingFile(null); handleImport(f, 'add')
+              }}>
+                Add to existing stock<br /><small style={{ fontWeight: 400 }}>Bal Qty and Bal Amnt are added to the previous stock (10 + 10 = 20); new parts are created</small>
+              </button>
+              <button type="button" className="btn" onClick={() => { const f = pendingFile; setPendingFile(null); handleImport(f, 'all') }}>
+                Update whole stock<br /><small style={{ fontWeight: 400 }}>existing parts are REPLACED by the file's quantities, new parts are added</small>
               </button>
               <button type="button" className="btn" onClick={() => { const f = pendingFile; setPendingFile(null); handleImport(f, 'newOnly') }} disabled={preview.inserted === 0} title={preview.inserted === 0 ? 'This file has no new parts' : undefined}>
                 Add only {preview.inserted} new part(s)<br /><small style={{ fontWeight: 400 }}>parts already in stock stay unchanged</small>
@@ -528,7 +536,7 @@ export function PartUploadPage() {
 
       {!sub && (<>
       {/* ---------------- Edit card ---------------- */}
-      {editing && !isOrgWide && (
+      {editing && (
         <div className="card">
           <h3>Edit Part - {editing.partNo}</h3>
           <div className="form-row">
@@ -639,10 +647,10 @@ export function PartUploadPage() {
                   <td>{locName(r.locationCode)}</td>
                   <td onClick={(e) => e.stopPropagation()}>
                     <button className="btn btn-sm" onClick={() => openHistory(r)} title="Date, previous and new stock of this part">History</button>{' '}
-                    {canTransfer && (r.balQty ?? 0) > 0 && (
+                    {canTransfer && transferReady && (r.balQty ?? 0) > 0 && (
                       <><button className="btn btn-sm" onClick={() => { setTransferInit({ from: r.locationCode, part: r }); setShowTransfer(true); }} title="Move this part to another of your locations">Transfer</button>{' '}</>
                     )}
-                    {!isOrgWide && (
+                    {true && (
                       <>
                         <button className="btn btn-sm" onClick={() => setEditing(r)}>Edit</button>{' '}
                         <button className="btn btn-sm btn-danger" onClick={() => deleteRow(r)}>Delete</button>
