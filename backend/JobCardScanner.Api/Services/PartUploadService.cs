@@ -147,8 +147,13 @@ public class PartUploadService : IPartUploadService
         if (row is null) return null;
         var balBefore = row.BalQty;   // 2026-12-03 stock history
         row.Description = u.Description;
+        // 2026-12-12: Bal Qty edited but Bal Amount left as it was -> Bal Amount follows (new qty x the row's unit amount, or the Bill Price when it had no amount). Bal Amount typed by hand is kept as typed.
+        var amntBefore = row.BalAmnt;
+        var unit = (row.BalQty ?? 0m) > 0m && (row.BalAmnt ?? 0m) > 0m ? row.BalAmnt!.Value / row.BalQty!.Value
+                 : (u.BillPrice ?? row.BillPrice ?? 0m) > 0m ? (u.BillPrice ?? row.BillPrice)!.Value : (decimal?)null;
         row.BalQty = u.BalQty;
-        row.BalAmnt = u.BalAmnt;
+        row.BalAmnt = u.BalAmnt == amntBefore && u.BalQty != balBefore && unit.HasValue && u.BalQty.HasValue
+            ? decimal.Round(u.BalQty.Value * unit.Value, 2) : u.BalAmnt;
         row.BillPrice = u.BillPrice;
         row.QtyReqd = u.QtyReqd;
         row.MinOrder = u.MinOrder;

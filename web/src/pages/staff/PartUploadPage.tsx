@@ -310,6 +310,18 @@ export function PartUploadPage() {
 
   // ---------------- Edit card ----------------
   const [editing, setEditing] = useState<PartUpload | null>(null)
+  // 2026-12-12 ("when I edit / add stock, Bal Amount must follow automatically"): unit amount of the row as it was when Edit opened = Bal Amount / Bal Qty, or the Bill Price when the row had no amount yet.
+  // Changing Bal Qty re-prices Bal Amount = new qty x unit amount. Typing in Bal Amount yourself switches the automatic calculation off for that edit.
+  const editUnit = useRef<number | null>(null)
+  const amntTyped = useRef(false)
+  const editId = editing?.id
+  useEffect(() => {
+    if (!editing) return
+    const q = editing.balQty ?? 0, a = editing.balAmnt ?? 0
+    editUnit.current = q > 0 && a > 0 ? a / q : (editing.billPrice ?? 0) > 0 ? (editing.billPrice as number) : null
+    amntTyped.current = false
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId])
   // 2026-12-03 ("keep a history: on which day the stock was updated, how much was left before and now"): the History button on each row opens every recorded change of that part's Bal Qty.
   const [historyFor, setHistoryFor] = useState<PartUpload | null>(null)
   const [historyData, setHistoryData] = useState<PartStockHistoryData | null>(null)
@@ -544,8 +556,12 @@ export function PartUploadPage() {
             <div className="field"><label>HSN/SAC Code</label><input value={editing.hsnSacCode ?? ''} onChange={(e) => setEditing({ ...editing, hsnSacCode: e.target.value })} /></div>
             <div className="field"><label>Group</label><input value={editing.groupName ?? ''} onChange={(e) => setEditing({ ...editing, groupName: e.target.value })} /></div>
             <div className="field"><label>Item Type</label><input value={editing.itemType ?? ''} onChange={(e) => setEditing({ ...editing, itemType: e.target.value })} /></div>
-            <div className="field"><label>Bal Qty</label><input type="number" step="0.01" value={editing.balQty ?? ''} onChange={(e) => setEditing({ ...editing, balQty: e.target.value === '' ? null : Number(e.target.value) })} /></div>
-            <div className="field"><label>Bal Amount</label><input type="number" step="0.01" value={editing.balAmnt ?? ''} onChange={(e) => setEditing({ ...editing, balAmnt: e.target.value === '' ? null : Number(e.target.value) })} /></div>
+            <div className="field"><label>Bal Qty</label><input type="number" step="0.01" value={editing.balQty ?? ''} onChange={(e) => {
+              const q = e.target.value === '' ? null : Number(e.target.value)
+              const unit = editUnit.current ?? ((editing.billPrice ?? 0) > 0 ? (editing.billPrice as number) : null)
+              setEditing({ ...editing, balQty: q, balAmnt: !amntTyped.current && unit !== null && q !== null ? Math.round(q * unit * 100) / 100 : editing.balAmnt })
+            }} /></div>
+            <div className="field"><label>Bal Amount <small style={{ fontWeight: 400 }}>(auto = Bal Qty x unit amount)</small></label><input type="number" step="0.01" value={editing.balAmnt ?? ''} onChange={(e) => { amntTyped.current = true; setEditing({ ...editing, balAmnt: e.target.value === '' ? null : Number(e.target.value) }) }} /></div>
             <div className="field"><label>Bill Price</label><input type="number" step="0.01" value={editing.billPrice ?? ''} onChange={(e) => setEditing({ ...editing, billPrice: e.target.value === '' ? null : Number(e.target.value) })} /></div>
             <div className="field"><label>Qty Reqd</label><input type="number" step="0.01" value={editing.qtyReqd ?? ''} onChange={(e) => setEditing({ ...editing, qtyReqd: e.target.value === '' ? null : Number(e.target.value) })} /></div>
             <div className="field"><label>Min Order</label><input type="number" step="0.01" value={editing.minOrder ?? ''} onChange={(e) => setEditing({ ...editing, minOrder: e.target.value === '' ? null : Number(e.target.value) })} /></div>
