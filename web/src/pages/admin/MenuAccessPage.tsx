@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { staffApi } from '../../api/client'
 import { NAV_ITEMS } from '../../components/StaffLayout'
 import { Pagination } from '../../components/Pagination'
+import { ActionAccessPanel } from '../../components/ActionAccessPanel'
 import { SortTh, TableSearch, useTableView, type Column } from '../../components/TableControls'
 import type { StaffRole } from '../../types'
 
@@ -253,6 +254,8 @@ export function MenuAccessPage() {
   // sent to the backend, and the per-item table below updates immediately so you can review or
   // fine-tune by hand before clicking the existing Save button at the bottom.
   const [quickRole, setQuickRole] = useState<StaffRole>('DealerAdmin')
+  // 2026-12-14: three tabs - Quick setup by role / Pages and roles (+ Role Sidebar Mode) / Action access (buttons)
+  const [tab, setTab] = useState<'quick' | 'pages' | 'actions'>('quick')
   const [quickChecked, setQuickChecked] = useState<Set<string>>(new Set())
 
   // Re-seed the quick-setup checklist from the role's CURRENT effective access whenever you switch
@@ -381,6 +384,23 @@ export function MenuAccessPage() {
       {appliedMessage && <Banner kind="info">{appliedMessage}</Banner>}
 
       {!loading && (
+        <div role="tablist" style={{ display: 'flex', gap: 4, borderBottom: '2px solid #e5e7eb', marginBottom: 16, flexWrap: 'wrap' }}>
+          {([['quick', 'Quick setup by role'], ['pages', 'Pages and roles'], ['actions', 'Action access (buttons)']] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              style={{ padding: '10px 18px', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, fontWeight: tab === key ? 700 : 500, color: tab === key ? '#2563eb' : '#475569', borderBottom: tab === key ? '3px solid #2563eb' : '3px solid transparent', marginBottom: -2 }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!loading && tab === 'quick' && (
         <div className="card" style={{ marginBottom: 16 }}>
           <h3 style={{ marginTop: 0 }}>Quick setup by role</h3>
           {/* <p className="muted" style={{ marginTop: -4 }}>
@@ -399,7 +419,7 @@ export function MenuAccessPage() {
             <div className="ma-btnrow tc-spacer">
               <button type="button" className="btn" onClick={() => setQuickChecked(new Set(rows.map((r) => r.key)))}>Select all</button>
               <button type="button" className="btn" onClick={() => setQuickChecked(new Set())}>Clear all</button>
-              <button type="button" className="btn btn-primary" onClick={applyQuickSetup}>Apply to table below</button>
+              <button type="button" className="btn btn-primary" onClick={() => { applyQuickSetup(); setTab('pages') }}>Apply and review in Pages and roles</button>
             </div>
           </div>
           {/* 2026-10-02 ("Quick Setup panel is cluttered"): the checkbox wall sits in its own shaded box with a CSS grid, so items line up in even columns. */}
@@ -414,7 +434,7 @@ export function MenuAccessPage() {
         </div>
       )}
 
-      {!loading && (
+      {!loading && tab === 'pages' && (
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Pages and roles</h3>
           <div className="tc-toolbar">
@@ -484,7 +504,7 @@ export function MenuAccessPage() {
       {/* SECTION 170 (2026-09-30) "only give 3 sidebar menu acess only in sidebar this 3 option" -
          see this page's own class doc comment for the full explanation. SECTION 182 (2026-10-01) -
          reopened to every role, see ROLE_SIDEBAR_MODE_ROLES' own doc comment above. */}
-      {!loading && (
+      {!loading && tab === 'pages' && (
         <div className="card" style={{ marginTop: 16 }}>
           <h3 style={{ marginTop: 0 }}>Role Sidebar Mode</h3>
           {/* <p className="muted" style={{ marginTop: -4 }}>
@@ -504,12 +524,15 @@ export function MenuAccessPage() {
         </div>
       )}
 
-      <div className="ma-savebar">
+      {/* 2026-12-14: Action access - View / Edit / Delete / Print / Update per role and page (own Save button; saved separately from the sidebar settings above) */}
+      {!loading && tab === 'actions' && <ActionAccessPanel />}
+
+      {tab !== 'actions' && <div className="ma-savebar">
         {dirty && <span className="tc-chip tc-chip-warn">Unsaved changes</span>}
         <button type="button" className="btn btn-primary" disabled={saving || loading} onClick={save}>
           {saving ? 'Saving…' : 'Save'}
         </button>
-      </div>
+      </div>}
     </div>
   )
 }

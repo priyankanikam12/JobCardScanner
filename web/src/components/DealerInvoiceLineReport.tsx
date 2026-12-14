@@ -17,7 +17,7 @@ interface LineRow {
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-const ddmmyyyy = (iso: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? ''); return m ? `${m[3]}.${m[2]}.${m[1]}` : iso }
+const ddmmyyyy = (iso: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? ''); return m ? `${m[3]}/${m[2]}/${m[1]}` : iso }
 const inr0 = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 const num0 = (n: number) => n.toLocaleString('en-IN')
 /** Indian financial year start (1 April) of the year that contains today. */

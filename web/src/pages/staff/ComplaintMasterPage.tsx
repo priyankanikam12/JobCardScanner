@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import * as XLSX from 'xlsx'
 import { staffApi } from '../../api/client'
 import { SortTh, StatusBadge, TablePager, TableSearch, useTableView, type Column } from '../../components/TableControls'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -46,6 +47,7 @@ const TH_STYLE: CSSProperties = { fontSize: 11, fontWeight: 700, textTransform: 
 // case-insensitive) rather than creating duplicates.
 
 export function ComplaintMasterPage() {
+  const { can } = useActionAccess('complaint-master')   // 2026-12-14: Menu Access -> Action access
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -264,15 +266,15 @@ export function ComplaintMasterPage() {
           Rows already in the list below are skipped automatically, matched by Complaint Text.
         </p> */}
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-          <button type="button" className="btn" onClick={downloadTemplate}>⬇ Download template</button>
-          <button
+          {can('print') && <button type="button" className="btn" onClick={downloadTemplate}>⬇ Download template</button>}
+          {can('update') && <button
             type="button"
             className="btn btn-primary"
             disabled={bulkImporting}
             onClick={() => bulkFileInputRef.current?.click()}
           >
             {bulkImporting ? 'Importing…' : '⬆ Bulk import complaints'}
-          </button>
+          </button>}
           <input
             ref={bulkFileInputRef}
             type="file"
@@ -329,8 +331,8 @@ export function ComplaintMasterPage() {
                       <td>{r.sortOrder}</td>
                       <td><StatusBadge active={r.isActive} /></td>
                       <td style={{ whiteSpace: 'nowrap' }}>
-                        <button className="btn btn-sm" onClick={() => startEdit(r)}>Edit</button>
-                        <button className="btn btn-sm" onClick={() => toggleActive(r)}>{r.isActive ? 'Deactivate' : 'Reactivate'}</button>
+                        {can('edit') && <button className="btn btn-sm" onClick={() => startEdit(r)}>Edit</button>}
+                        {can('update') && <button className="btn btn-sm" onClick={() => toggleActive(r)}>{r.isActive ? 'Deactivate' : 'Reactivate'}</button>}
                       </td>
                     </tr>
                   ))}

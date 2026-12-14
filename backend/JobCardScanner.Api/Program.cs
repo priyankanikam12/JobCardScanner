@@ -329,9 +329,12 @@ builder.Services.AddHostedService<ZohoPushDispatcher>();
 // Needs sql/2026-11-25_DealerLocations.sql run once first. Options (all optional): DealerLocationSync:Enabled (true), :IntervalMinutes (60), :AddNewLocationsToDealerAdmins (true).
 builder.Services.AddScoped<IDealerLocationSyncService, DealerLocationSyncService>();
 builder.Services.AddHostedService<DealerLocationSyncHostedService>();
+// 2026-12-14: DMS -> Zoho Books location push. OFF by default (ZohoLocationSync:Enabled) and a dry run by default (ZohoLocationSync:DryRun) - see Services/Zoho/ZohoLocationSyncHostedService.cs. Needs sql/2026-12-14_zoho_location_sync.sql.
+builder.Services.AddScoped<IZohoLocationSyncService, ZohoLocationSyncService>();
+builder.Services.AddHostedService<ZohoLocationSyncHostedService>();
 
 
-builder.Services.AddControllers().AddJsonOptions(o =>
+builder.Services.AddControllers(o => o.Filters.Add<ActionAccessFilter>()).AddJsonOptions(o =>   // 2026-12-14: Action access (Menu Access page) - server side check, see Services/ActionAccessFilter.cs
 {
     o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
     o.JsonSerializerOptions.ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles;

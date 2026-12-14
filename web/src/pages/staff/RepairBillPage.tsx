@@ -8,6 +8,7 @@ import { ImportExcelButton } from '../../components/ImportExcelButton'
 import { Pagination } from '../../components/Pagination'
 import { exportReportToExcel, exportReportToPdf, type ReportColumn } from '../../lib/exportReport'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -104,6 +105,7 @@ const REPORT_COLUMNS: ReportColumn<RepairBillExportRow>[] = [
 ]
 
 export function RepairBillPage() {
+  const { can } = useActionAccess('repair-bill')   // 2026-12-14: Menu Access -> Action access
   const { profile } = useStaffAuth()
   const isOrgWide = !!profile && ORG_WIDE_ROLES.includes(profile.role)
 
@@ -174,11 +176,11 @@ export function RepairBillPage() {
       </p> */}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-        <ReportDownloadButtons
+        {can('print') && <ReportDownloadButtons
           disabled={exportRows.length === 0}
           onExcel={() => exportReportToExcel('Repair_Bill_Report', REPORT_COLUMNS, exportRows)}
           onPdf={() => exportReportToPdf('Repair Bill Report', 'Repair_Bill_Report', REPORT_COLUMNS, exportRows)}
-        />
+        />}
         <ImportExcelButton
           label="Import Chassis/Reg No List"
           headerCandidates={['Chassis No', 'Chasis No', 'ChassisNo', 'Reg No', 'RegNo', 'Registration No']}

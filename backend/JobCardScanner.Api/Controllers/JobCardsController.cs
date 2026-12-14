@@ -1297,7 +1297,7 @@ public class JobCardsController : ControllerBase
         var jc = await _db.JobCards.FirstOrDefaultAsync(j => j.Id == id, ct);
         if (jc is null) return NotFound(new { message = "Job card not found." });
 
-        var bills = await _db.RepairBillDocs.Where(b => b.JobCardId == id).Select(b => b.BillNumber).ToListAsync(ct);
+        var bills = await _db.RepairBillDocs.Where(b => b.JobCardId == id && !b.IsDeleted).Select(b => b.BillNumber).ToListAsync(ct);   // 2026-12-14: a deleted bill no longer blocks deleting the job card
         var transfers = await _db.MaterialTransferDocs.Where(m => m.JobCardId == id).CountAsync(ct);
         var hasInvoice = await _db.Invoices.AnyAsync(i => i.JobCardId == id, ct);
         if (bills.Count > 0 || transfers > 0 || hasInvoice)
@@ -1314,6 +1314,8 @@ public class JobCardsController : ControllerBase
         // System records that merely point at the job card (no business value on their own).
         _db.NotificationRecords.RemoveRange(_db.NotificationRecords.Where(n => n.JobCardId == id));
         _db.OtpRequests.RemoveRange(_db.OtpRequests.Where(o => o.JobCardId == id));
+        // deleted (soft) bills keep their row for the record; only their link to this job card is cleared so the job card can be removed
+        foreach (var gone in await _db.RepairBillDocs.Where(b => b.JobCardId == id && b.IsDeleted).ToListAsync(ct)) gone.JobCardId = null;
         _db.JobCards.Remove(jc);
         try
         {

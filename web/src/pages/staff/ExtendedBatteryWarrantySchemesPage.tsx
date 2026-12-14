@@ -3,6 +3,7 @@ import { staffApi } from '../../api/client'
 import type { CreateExtendedBatteryWarrantySchemeRequest, ExtendedBatteryWarrantyScheme, OemModel } from '../../types'
 import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 /**
  * "Extended Battery Warranty Schemes" admin page (2026-09-22: "needs to create warenty table in
@@ -50,6 +51,7 @@ const emptyForm: CreateExtendedBatteryWarrantySchemeRequest = {
 }
 
 export function ExtendedBatteryWarrantySchemesPage() {
+  const { can } = useActionAccess('battery-warranty-schemes')   // 2026-12-14: Menu Access -> Action access
   const [rows, setRows] = useState<ExtendedBatteryWarrantyScheme[]>([])
   const [models, setModels] = useState<OemModel[]>([])
   const [loading, setLoading] = useState(false)
@@ -203,7 +205,7 @@ export function ExtendedBatteryWarrantySchemesPage() {
       )}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-        <button type="button" className="btn btn-primary btn-sm" onClick={startCreate}>+ New Scheme</button>
+        {can('edit') && <button type="button" className="btn btn-primary btn-sm" onClick={startCreate}>+ New Scheme</button>}
         <input
           type="text"
           placeholder="Search Scheme Name / Vehicle Model…"
@@ -241,8 +243,8 @@ export function ExtendedBatteryWarrantySchemesPage() {
                 <td>{fmtDate(s.toDate)}</td>
                 <td>{s.isActive ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  <button className="btn btn-sm" onClick={() => startEdit(s)}>Edit</button>{' '}
-                  <button className="btn btn-sm btn-danger" onClick={() => remove(s)}>Delete</button>
+                  {can('edit') && <button className="btn btn-sm" onClick={() => startEdit(s)}>Edit</button>}{' '}
+                  {can('delete') && <button className="btn btn-sm btn-danger" onClick={() => remove(s)}>Delete</button>}
                 </td>
               </tr>
             ))}

@@ -3,6 +3,7 @@ import { staffApi } from '../../api/client'
 import type { CreateOemModelWarrantyRequest, OemModel, OemModelWarranty } from '../../types'
 import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -44,6 +45,7 @@ function addDays(iso: string, days: number) {
 }
 
 export function OemModelWarrantiesPage() {
+  const { can } = useActionAccess('oem-model-warranties')   // 2026-12-14: Menu Access -> Action access
   const [rows, setRows] = useState<OemModelWarranty[]>([])
   const [models, setModels] = useState<OemModel[]>([])
   const [loading, setLoading] = useState(false)
@@ -196,7 +198,7 @@ export function OemModelWarrantiesPage() {
       )}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-        <button type="button" className="btn btn-primary btn-sm" onClick={startCreate}>+ New Warranty Term</button>
+        {can('edit') && <button type="button" className="btn btn-primary btn-sm" onClick={startCreate}>+ New Warranty Term</button>}
         <select value={filterModelId} onChange={(e) => setFilterModelId(e.target.value)} style={{ maxWidth: 200 }}>
           <option value="">All Models</option>
           {models.map((m) => <option key={m.id} value={m.id}>{m.modelName}</option>)}
@@ -206,7 +208,7 @@ export function OemModelWarrantiesPage() {
         <label className="muted" style={{ fontSize: 12 }}>To</label>
         <input type="date" value={filterTo} onChange={(e) => setFilterTo(e.target.value)} />
         <button type="button" className="btn btn-sm" onClick={load} disabled={loading}>{loading ? 'Loading…' : '↻ Filter'}</button>
-        <button type="button" className="btn btn-sm" onClick={exportExcel}>⬇ Download Excel</button>
+        {can('print') && <button type="button" className="btn btn-sm" onClick={exportExcel}>⬇ Download Excel</button>}
       </div>
       {error && <p className="error-text">{error}</p>}
 
@@ -227,8 +229,8 @@ export function OemModelWarrantiesPage() {
                 <td>{w.duration != null ? `${w.duration} ${w.durationType ?? ''}` : '—'}</td>
                 <td>{w.isB2b ? 'Yes' : 'No'}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  <button className="btn btn-sm" onClick={() => startEdit(w)}>Edit</button>{' '}
-                  <button className="btn btn-sm btn-danger" onClick={() => remove(w)}>Delete</button>
+                  {can('edit') && <button className="btn btn-sm" onClick={() => startEdit(w)}>Edit</button>}{' '}
+                  {can('delete') && <button className="btn btn-sm btn-danger" onClick={() => remove(w)}>Delete</button>}
                 </td>
               </tr>
             ))}

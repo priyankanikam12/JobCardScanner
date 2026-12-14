@@ -1,6 +1,7 @@
 // web\src\pages\staff\ReportsPage.tsx
 import { useEffect, useState } from 'react'
 import { staffApi } from '../../api/client'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 interface SearchResults {
@@ -19,6 +20,7 @@ function downloadBlob(data: BlobPart, filename: string) {
 }
 
 export function ReportsPage() {
+  const { can } = useActionAccess('reports')   // 2026-12-14: Menu Access -> Action access
   const [q, setQ] = useState('')
   const [results, setResults] = useState<SearchResults | null>(null)
 
@@ -68,8 +70,8 @@ export function ReportsPage() {
       <div className="card">
         <h3>Export reports</h3>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn" onClick={exportJobCards}>Export Job Cards (.xlsx)</button>
-          <button className="btn" onClick={exportInvoices}>Export Invoices (.xlsx)</button>
+          {can('print') && <button className="btn" onClick={exportJobCards}>Export Job Cards (.xlsx)</button>}
+          {can('print') && <button className="btn" onClick={exportInvoices}>Export Invoices (.xlsx)</button>}
         </div>
       </div>
     </div>

@@ -11,6 +11,7 @@ import { usePagination } from '../../lib/usePagination'
 import { StockTransferPanel, type TransferLocation } from '../../components/StockTransferPanel'
 import { StockTransferList } from '../../components/StockTransferList'
 import { LocationManager, type ManagedLocation } from '../../components/LocationManager'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 import './PartUploadPage.css'
 
@@ -112,6 +113,7 @@ interface WorkshopOption { locCode: string; locName: string }
 
 export function PartUploadPage() {
   const { profile, hasRole } = useStaffAuth()
+  const { can } = useActionAccess('part-upload')   // 2026-12-14: Menu Access -> Action access (View / Edit / Delete / Print / Update)
   // 2026-10-12: a head-office login (CorporateAdmin / SystemAdmin) has no dealer of its own. `!!profile` keeps this false while the profile is still loading, so a dealer login never
   // flashes the head-office view.
   const isOrgWide = !!profile && !profile.dealerId
@@ -171,7 +173,7 @@ export function PartUploadPage() {
       .catch(() => setAllLocations([]))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workshopDealerId, locVersion, profile?.workLocationCodes])
-  const canTransfer = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin')   // 2026-12-11: head office too (picks the dealer first)
+  const canTransfer = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin') && can('update')   // 2026-12-11: head office too (picks the dealer first)
   const transferReady = !isOrgWide || !!filterDealerId
   const canManageLocations = hasRole('DealerAdmin', 'CorporateAdmin', 'SystemAdmin')
   const [showTransfer, setShowTransfer] = useState(false)
@@ -390,13 +392,13 @@ export function PartUploadPage() {
         ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         {canTransfer && <button type="button" className="btn btn-primary btn-sm" disabled={!transferReady} title={transferReady ? undefined : 'Select a dealer first'} onClick={() => { setTransferInit({}); setShowTransfer(true) }}>⇄ Stock Transfer</button>}
-        {workshopDealerId && canManageLocations && <button type="button" className="btn btn-sm" onClick={() => setShowLocations(true)}>📍 Manage locations</button>}
-        <button type="button" className="btn btn-sm" onClick={() => setShowUpload(true)}>⬆ Upload Excel</button>
-        <ReportDownloadButtons
+        {workshopDealerId && canManageLocations && can('edit') && <button type="button" className="btn btn-sm" onClick={() => setShowLocations(true)}>📍 Manage locations</button>}
+        {can('update') && <button type="button" className="btn btn-sm" onClick={() => setShowUpload(true)}>⬆ Upload Excel</button>}
+        {can('print') && <ReportDownloadButtons
           disabled={rows.length === 0}
           onExcel={() => exportReportToExcel('Part_Upload', columns, rows)}
           onPdf={() => exportReportToPdf('Part Upload', 'Part_Upload', columns, rows)}
-        />
+        />}
         </div>
         )}
       </div>
@@ -662,16 +664,12 @@ export function PartUploadPage() {
                   <td className="text-end">₹{fmtNum(r.billPrice)}</td>
                   <td>{locName(r.locationCode)}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    <button className="btn btn-sm" onClick={() => openHistory(r)} title="Date, previous and new stock of this part">History</button>{' '}
+                    {can('view') && <button className="btn btn-sm" onClick={() => openHistory(r)} title="Date, previous and new stock of this part">History</button>}{' '}
                     {canTransfer && transferReady && (r.balQty ?? 0) > 0 && (
                       <><button className="btn btn-sm" onClick={() => { setTransferInit({ from: r.locationCode, part: r }); setShowTransfer(true); }} title="Move this part to another of your locations">Transfer</button>{' '}</>
                     )}
-                    {true && (
-                      <>
-                        <button className="btn btn-sm" onClick={() => setEditing(r)}>Edit</button>{' '}
-                        <button className="btn btn-sm btn-danger" onClick={() => deleteRow(r)}>Delete</button>
-                      </>
-                    )}
+                    {can('edit') && <button className="btn btn-sm" onClick={() => setEditing(r)}>Edit</button>}{' '}
+                    {can('delete') && <button className="btn btn-sm btn-danger" onClick={() => deleteRow(r)}>Delete</button>}
                   </td>
                 </tr>
               ))}

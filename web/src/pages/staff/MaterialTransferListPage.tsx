@@ -7,6 +7,7 @@ import type { BaplDmsWorkshop, CombinedMaterialTransferRow } from '../../types'
 import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
 import { RecordDetailModal } from '../../components/RecordDetailModal'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -71,6 +72,7 @@ function startOfMonthIso(): string {
 
 export function MaterialTransferListPage() {
   const { profile } = useStaffAuth()
+  const { can } = useActionAccess('material-transfer-bill')   // 2026-12-14: Menu Access -> Action access
   const navigate = useNavigate()
 
   const [workshops, setWorkshops] = useState<BaplDmsWorkshop[]>([])
@@ -181,7 +183,7 @@ export function MaterialTransferListPage() {
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="btn btn-primary btn-sm" onClick={loadCombined} disabled={loading}>{loading ? 'Loading…' : 'Search'}</button>
-          <button className="btn btn-sm" onClick={() => navigate('/material-transfer-bill')}>+ New Material Transfer</button>
+          {can('edit') && <button className="btn btn-sm" onClick={() => navigate('/material-transfer-bill')}>+ New Material Transfer</button>}
         </div>
         {loadError && <p className="muted" style={{ color: '#b91c1c' }}>{loadError}</p>}
       </div>
@@ -207,7 +209,7 @@ export function MaterialTransferListPage() {
             {pageRows.map((r) => (
               <tr
                 key={r.id}
-                onClick={() => (r.status === 'Draft' ? navigate(`/material-transfer-bill?editId=${r.id}`) : setViewingTransfer(r))}
+                onClick={() => { if (!can('view')) return; if (r.status === 'Draft') { if (can('edit')) navigate(`/material-transfer-bill?editId=${r.id}`); else setViewingTransfer(r) } else setViewingTransfer(r) }}
                 style={{ cursor: 'pointer' }}
                 title={r.status === 'Draft' ? 'Click to open and edit this Draft transfer' : 'Click to view full details'}
               >
@@ -223,10 +225,10 @@ export function MaterialTransferListPage() {
                 <td className="text-end">₹{r.totalAmount.toFixed(2)}</td>
                 <td onClick={(e) => e.stopPropagation()}>
                   <div style={{ display: 'flex', gap: 4 }}>
-                    {r.status === 'Draft' && (
+                    {r.status === 'Draft' && can('edit') && (
                       <button className="btn btn-icon" onClick={() => navigate(`/material-transfer-bill?editId=${r.id}`)} title="Edit this Draft transfer">✎</button>
                     )}
-                    <button className="btn btn-icon btn-danger" onClick={() => deleteTransfer(r.id)} title="Delete">✕</button>
+                    {can('delete') && <button className="btn btn-icon btn-danger" onClick={() => deleteTransfer(r.id)} title="Delete">✕</button>}
                   </div>
                 </td>
               </tr>

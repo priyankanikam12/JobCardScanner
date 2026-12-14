@@ -6,6 +6,7 @@ import type { BaplItemMaster } from '../../types'
 import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
 import { exportReportToExcel } from '../../lib/exportReport'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -44,13 +45,13 @@ interface SyncStatus {
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
-/** DD.MM.YYYY HH:MM in IST (a fixed UTC+05:30, no DST - shifted by hand, no Intl). */
+/** DD/MM/YYYY HH:MM in IST (a fixed UTC+05:30, no DST - shifted by hand, no Intl). */
 function fmtIst(iso: string | null): string {
   if (!iso) return '-'
   const utc = new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`)
   if (Number.isNaN(utc.getTime())) return '-'
   const d = new Date(utc.getTime() + 330 * 60 * 1000)
-  return `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+  return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
 }
 
 type StatusFilter = '' | 'Active' | 'Inactive' | 'Discontinued'
@@ -63,6 +64,7 @@ const statusOf = (it: BaplItemMaster): Exclude<StatusFilter, ''> =>
 
 export function ItemMasterPage() {
   const { hasRole } = useStaffAuth()
+  const { can } = useActionAccess('item-master')   // 2026-12-14: Menu Access -> Action access
   const canSync = hasRole('CorporateAdmin', 'SystemAdmin')
 
   const [q, setQ] = useState('')
@@ -218,7 +220,7 @@ export function ItemMasterPage() {
           {filtersActive && (
             <button className="btn" onClick={() => { setFCode(''); setFName(''); setFStatus('') }} title="Clear the Item Code / Item Name / Status filters">Clear filters</button>
           )}
-          {canSync && (
+          {canSync && can('update') && (
             <button className="btn btn-primary" onClick={sync} disabled={syncing} title="Copy BAPL's C_ItemMaster (baplfinal) into JobCardScanner's own Item Master">
               {syncing ? 'Syncing…' : '⟳ Sync from BAPL'}
             </button>

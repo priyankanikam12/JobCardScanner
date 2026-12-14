@@ -175,8 +175,12 @@ export function useMenuAccess() {
   const location = useLocation()
   const [menuOverrides, setMenuOverrides] = useState<Record<string, string[]>>({})
   const [roleModes, setRoleModes] = useState<Record<string, boolean>>({})
+  // 2026-12-14: true once BOTH Menu Access calls have finished (success or failure) - RequireMenuPage waits for it so a page granted in Menu Access is not bounced before the grant has loaded.
+  const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
+    let pending = 2
+    const done = () => { pending -= 1; if (pending <= 0) setLoaded(true) }
     staffApi
       .get<{ navKey: string; roles: string[] }[]>('/api/menu-access')
       .then((res) => {
@@ -188,6 +192,7 @@ export function useMenuAccess() {
         // Fail-open to each item's shipped default roles - never let this one endpoint being
         // down/slow take the whole sidebar/dashboard grid with it.
       })
+      .finally(done)
     staffApi
       .get<{ role: string; onlyShowChecked: boolean }[]>('/api/menu-access/role-modes')
       .then((res) => {
@@ -198,6 +203,7 @@ export function useMenuAccess() {
       .catch(() => {
         // Fail-open (mode stays false for every role) - same reasoning as the overrides fetch above.
       })
+      .finally(done)
   }, [location.pathname])
 
   /** undefined = every staff role can see this item (matches NAV_ITEMS' own `roles` convention).
@@ -331,7 +337,7 @@ export function useMenuAccess() {
     return !roles || hasRole(...roles) || matchesCurrentUser(roles)
   }
 
-  return { isVisibleForCurrentRole }
+  return { isVisibleForCurrentRole, loaded }
 }
 
 /** Item 5: "add a back button at the start/top of every page". A single button in the topbar,

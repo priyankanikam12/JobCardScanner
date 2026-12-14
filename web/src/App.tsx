@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { StaffLayout } from './components/StaffLayout'
 import { RequireStaff } from './components/RequireStaff'
 import { RequireRole } from './components/RequireRole'
+import { RequireMenuPage } from './components/RequireMenuPage'
 import { LoginPage } from './pages/staff/LoginPage'
 import { ForceChangePasswordPage } from './pages/staff/ForceChangePasswordPage'
 import { DashboardPage } from './pages/staff/DashboardPage'
@@ -417,9 +418,9 @@ export default function App() {
         <Route
           path="/care-desk"
           element={
-            <RequireRole roles={['CorporateAdmin', 'SystemAdmin']}>
+            <RequireMenuPage navKey="care-desk">
               <CareDeskPage />
-            </RequireRole>
+            </RequireMenuPage>
           }
         />
       </Route>

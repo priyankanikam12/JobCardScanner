@@ -11,6 +11,7 @@ import {
   fmtDateOnly, fmtDateTime, periodLabel,
   type DealerDocList, type JobCardList, type DocLineList, type DealerStageReport, type DealerStageSummary, type DocCounts, type StageCounts,
 } from '../../lib/dealerRoleReportExport'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 /**
  * Dealer Role Report - stage-wise, drill-down version (2026-10-05).
@@ -64,15 +65,21 @@ const stageLabel = (k: DrillStage): string => (k === 'other' ? 'Other' : STAGES.
 // Material Transfer / Repair Bill DOCUMENT counts (the dashboard's Material Transfer and Repair Bill cards).
 // A document has no roles / people / job cards, so clicking a dealer card for one of these opens THAT DEALER'S
 // DOCUMENTS (a list, each expandable to its lines) instead of the role report - see the documents view below.
-type DocKey = 'materialTransfers' | 'repairBills'
+type DocKey = 'materialTransfers' | 'repairBills' | 'repairBillsBilled' | 'repairBillsProforma'
 type SummaryKey = StageKey | DocKey
 const DOC_STAGES: { key: DocKey; label: string; icon: string; accent: string }[] = [
+  // 2026-12-14: the old "Invoiced" card is now the Repair Bill (Invoiced) = Bill Status Billed; the old "Repair Bills" card is now "Proforma" = Bill Status Proforma. ('repairBills' = every status, kept only as a data field.)
+  { key: 'repairBillsBilled', label: 'Repair Bill (Invoiced)', icon: '🧾', accent: 'kpi-a2' },
+  { key: 'repairBillsProforma', label: 'Proforma', icon: '📝', accent: 'kpi-a5' },
   { key: 'materialTransfers', label: 'Material Transfers', icon: '🔄', accent: 'kpi-a3' },
-  { key: 'repairBills', label: 'Repair Bills', icon: '🧾', accent: 'kpi-a2' },
 ]
+/** Cards hidden from the KPI row (2026-12-14: Invoiced = replaced by Repair Bill (Invoiced); Closed = not wanted). The job-card drill-down inside a dealer still knows both stages. */
+const HIDDEN_CARDS = ['invoiced', 'closed']
+const isRbKey = (k: SummaryKey): boolean => k === 'repairBills' || k === 'repairBillsBilled' || k === 'repairBillsProforma'
+const billStatusOf = (k: SummaryKey): 'billed' | 'proforma' | undefined => (k === 'repairBillsBilled' ? 'billed' : k === 'repairBillsProforma' ? 'proforma' : undefined)
 const SUMMARY_KEYS = [...STAGE_KEYS, ...DOC_STAGES.map((d) => d.key)] as string[]
-const isDocKey = (k: SummaryKey): k is DocKey => k === 'materialTransfers' || k === 'repairBills'
-const summaryLabel = (k: SummaryKey): string => (isDocKey(k) ? DOC_STAGES.find((d) => d.key === k)?.label ?? k : stageLabel(k))
+const isDocKey = (k: SummaryKey): k is DocKey => k === 'materialTransfers' || isRbKey(k)
+const summaryLabel = (k: SummaryKey): string => (isDocKey(k) ? (k === 'repairBills' ? 'Repair Bills' : DOC_STAGES.find((d) => d.key === k)?.label ?? k) : stageLabel(k))
 const summaryCount = (c: StageCounts & Partial<DocCounts>, k: SummaryKey): number => (isDocKey(k) ? c[k] ?? 0 : c[k])
 
 const CHART_BARS: { key: 'open' | 'inProgress' | 'readyForDelivery' | 'invoiced' | 'other'; name: string; color: string }[] = [
@@ -121,6 +128,7 @@ function Num({ n, onClick, title }: { n: number; onClick: () => void; title: str
 }
 
 export function DealerRoleReportPage() {
+  const { can } = useActionAccess('dealer-role-report')   // 2026-12-14: Menu Access -> Action access
   const [params] = useSearchParams()
   const urlStatus = params.get('status')
 
@@ -143,7 +151,7 @@ export function DealerRoleReportPage() {
       .then(({ data }) => setWorkshops(Array.isArray(data) ? data : []))
       .catch(() => setWorkshops([]))
   }, [dealerId])
-  const [status, setStatus] = useState<SummaryKey>(urlStatus && SUMMARY_KEYS.includes(urlStatus) ? (urlStatus as SummaryKey) : 'created')
+  const [status, setStatus] = useState<SummaryKey>(urlStatus === 'invoiced' ? 'repairBillsBilled' : urlStatus && !HIDDEN_CARDS.includes(urlStatus) && SUMMARY_KEYS.includes(urlStatus) ? (urlStatus as SummaryKey) : 'created')   // 2026-12-14: an old ?status=invoiced link opens the Repair Bill (Invoiced) card
   // From the dashboard cards the dates arrive in the URL (today..today); otherwise this month -> today.
   const [dateFrom, setDateFrom] = useState(params.get('from') ?? startOfMonthIso())
   const [dateTo, setDateTo] = useState(params.get('to') ?? todayIso())
@@ -215,8 +223,8 @@ export function DealerRoleReportPage() {
     setDocsError(null)
     setDocOpen(null)
     staffApi
-      .get<DealerDocList>(`/api/dashboard/dealer-stage-report/${status === 'repairBills' ? 'repair-bills' : 'material-transfers'}`, {
-        params: { dealerId, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, locationCodes: locationCodes.join(',') || undefined },
+      .get<DealerDocList>(`/api/dashboard/dealer-stage-report/${isRbKey(status) ? 'repair-bills' : 'material-transfers'}`, {
+        params: { dealerId, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, locationCodes: locationCodes.join(',') || undefined, billStatus: billStatusOf(status) },
       })
       .then((res) => setDocs(res.data))
       .catch((err: { response?: { data?: { message?: string } } }) => {
@@ -309,7 +317,7 @@ export function DealerRoleReportPage() {
         // document behind the card, for the dealer drilled into (or the dealers listed), same period as the card.
         setDownloading(true)
         const { data } = await staffApi.get<DocLineList>('/api/dashboard/dealer-stage-report/doc-lines', {
-          params: { kind: status, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, dealerIds: dealerId || (showAll ? undefined : dealers.map((d) => d.id).join(',')) },
+          params: { kind: isRbKey(status) ? 'repairBills' : status, billStatus: billStatusOf(status), dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, dealerIds: dealerId || (showAll ? undefined : dealers.map((d) => d.id).join(',')) },
         })
         if (data.lines.length === 0) { window.alert('There are no documents for this card and period.'); return }
         if (kind === 'excel') exportDocLinesExcel(data, summaryLabel(status)); else exportDocLinesPdf(data, summaryLabel(status))
@@ -403,10 +411,10 @@ export function DealerRoleReportPage() {
             </div>
           </div>
           <div className="field" style={{ marginLeft: 'auto', marginBottom: 0 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
+            {can('print') && <div style={{ display: 'flex', gap: 8 }}>
               <button className="btn btn-sm btn-excel" disabled={!hasData || downloading} onClick={() => void download('excel')}>{downloading ? 'Preparing…' : 'Download Excel'}</button>
               <button className="btn btn-sm btn-pdf" disabled={!hasData || downloading} onClick={() => void download('pdf')}>Download PDF</button>
-            </div>
+            </div>}
           </div>
         </div>
         {dealersError && <p className="error-text">{dealersError}</p>}
@@ -426,7 +434,7 @@ export function DealerRoleReportPage() {
                 <strong>{dealers.length} dealers{showAll ? ' (all)' : ''}</strong> · Period: {periodLabel(summary)} · Generated {fmtDateTime(summary.generatedAt)} IST
               </p>
               <div className="kpi-grid" style={{ margin: '8px 0 16px' }}>
-                {[...STAGES, ...DOC_STAGES].map((s) => (
+                {[...STAGES.filter((s) => !HIDDEN_CARDS.includes(s.key)), ...DOC_STAGES].map((s) => (
                   <div
                     key={s.key}
                     className={`kpi ${s.accent}`}
@@ -469,15 +477,15 @@ export function DealerRoleReportPage() {
                       <div className="label">{d.dealerName.replace(/^MAGNEMITE MOTO LLP-/i, '')}</div>
                       <div className="muted" style={{ fontSize: 11, marginTop: 4, lineHeight: 1.5 }}>
                         Created {d.created} · Open {d.open} · In Progress {d.inProgress}<br />
-                        Ready {d.readyForDelivery} · Invoiced {d.invoiced} · Closed {d.closed}<br />
-                        Material Transfers {d.materialTransfers} · Repair Bills {d.repairBills}
+                        Ready {d.readyForDelivery} · Material Transfers {d.materialTransfers}<br />
+                        Repair Bill (Invoiced) {d.repairBillsBilled ?? 0} · Proforma {d.repairBillsProforma ?? 0}
                       </div>
                     </div>
                   ))}
                 {summary.dealers.length === 0 && <p className="muted">No dealers to show.</p>}
               </div>
               <p className="muted">
-                Created = job cards created in the period · Open + In Progress + Ready for Delivery + Invoiced + Other = Created · Invoiced includes every Closed job card.
+                Created = job cards created in the period · Repair Bill (Invoiced) = Repair Bills with Bill Status Billed · Proforma = Repair Bills with Bill Status Proforma (counted by bill date).
               </p>
             </>
           )}
@@ -508,11 +516,11 @@ export function DealerRoleReportPage() {
                 <table>
                   <thead>
                     <tr>
-                      <th>Sr</th><th>{status === 'repairBills' ? 'Bill No' : 'Transfer No'}</th><th>Date</th><th>Status</th><th>Party</th>
-                      {status === 'repairBills' && <><th>Reg No</th><th>Chassis No</th></>}
-                      <th>Location</th><th>{status === 'repairBills' ? 'Bill Type' : 'Type'}</th><th>Job No</th>
+                      <th>Sr</th><th>{isRbKey(status) ? 'Bill No' : 'Transfer No'}</th><th>Date</th><th>Status</th><th>Party</th>
+                      {isRbKey(status) && <><th>Reg No</th><th>Chassis No</th></>}
+                      <th>Location</th><th>{isRbKey(status) ? 'Bill Type' : 'Type'}</th><th>Job No</th>
                       <th className="text-end">Items</th><th className="text-end">Amount</th>
-                      {status === 'repairBills' && <th>Prepared by</th>}
+                      {isRbKey(status) && <th>Prepared by</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -526,17 +534,17 @@ export function DealerRoleReportPage() {
                             <td>{fmtDateOnly(d.date)}</td>
                             <td>{d.status}</td>
                             <td>{d.party ?? '-'}</td>
-                            {status === 'repairBills' && <><td>{d.regNo ?? '-'}</td><td>{d.chassisNo ?? '-'}</td></>}
+                            {isRbKey(status) && <><td>{d.regNo ?? '-'}</td><td>{d.chassisNo ?? '-'}</td></>}
                             <td>{d.location ?? '-'}</td>
                             <td>{d.type ?? '-'}</td>
                             <td>{d.jobNo ?? '-'}</td>
                             <td className="text-end">{d.itemCount}</td>
                             <td className="text-end">₹{d.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                            {status === 'repairBills' && <td>{d.preparedBy ?? '-'}</td>}
+                            {isRbKey(status) && <td>{d.preparedBy ?? '-'}</td>}
                           </tr>
                           {open && (
                             <tr style={{ background: '#f8fafc' }}>
-                              <td colSpan={status === 'repairBills' ? 13 : 10} style={{ paddingLeft: 32 }}>
+                              <td colSpan={isRbKey(status) ? 13 : 10} style={{ paddingLeft: 32 }}>
                                 {d.items.length === 0 ? <span className="muted">No lines.</span> : (
                                   <table>
                                     <thead><tr><th>Code</th><th>Description</th><th>Type</th><th className="text-end">Qty</th><th className="text-end">Rate</th><th className="text-end">Amount</th></tr></thead>
@@ -559,12 +567,12 @@ export function DealerRoleReportPage() {
                       )
                     })}
                     {docs.rows.length === 0 && (
-                      <tr><td colSpan={status === 'repairBills' ? 13 : 10} className="muted" style={{ textAlign: 'center', padding: 16 }}>No {summaryLabel(status).toLowerCase()} in this period.</td></tr>
+                      <tr><td colSpan={isRbKey(status) ? 13 : 10} className="muted" style={{ textAlign: 'center', padding: 16 }}>No {summaryLabel(status).toLowerCase()} in this period.</td></tr>
                     )}
                   </tbody>
                 </table>
               </div>
-              <p className="muted" style={{ marginTop: 6 }}>Dated by the document&apos;s own date. Every status is counted; deleted Repair Bills are left out.</p>
+              <p className="muted" style={{ marginTop: 6 }}>Dated by the document&apos;s own date. {status === 'repairBillsBilled' ? 'Only Repair Bills with Bill Status Billed are counted.' : status === 'repairBillsProforma' ? 'Only Repair Bills with Bill Status Proforma are counted.' : 'Every status is counted.'} Deleted Repair Bills are left out.</p>
             </>
           )}
         </>

@@ -7,6 +7,7 @@ import { ReportDownloadButtons } from '../../components/ReportDownloadButtons'
 import { Pagination } from '../../components/Pagination'
 import { exportReportToExcel, exportReportToPdf, type ReportColumn } from '../../lib/exportReport'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 // 2026-09-18 "download report excel pdf download button insert in starting row" - same convention
@@ -73,6 +74,7 @@ const REPORT_COLUMNS: ReportColumn<DmsBaplDataServiceHistory>[] = [
  * from this table, so the grid below is one row per job/visit, not an expandable line-item panel.
  */
 export function ServiceHistoryPage() {
+  const { can } = useActionAccess('service-history')   // 2026-12-14: Menu Access -> Action access
   const [query, setQuery] = useState('')
   const [suggestions, setSuggestions] = useState<DmsBaplDataServiceHistorySuggestion[]>([])
   const [showSuggestions, setShowSuggestions] = useState(false)
@@ -246,11 +248,11 @@ export function ServiceHistoryPage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-            <ReportDownloadButtons
+            {can('print') && <ReportDownloadButtons
               disabled={rows.length === 0}
               onExcel={() => exportReportToExcel('Service_History_Report', REPORT_COLUMNS, rows)}
               onPdf={() => exportReportToPdf('Service History Report', 'Service_History_Report', REPORT_COLUMNS, rows)}
-            />
+            />}
           </div>
 
           <div className="card" style={{ padding: 0 }}>

@@ -6,6 +6,7 @@ import { ReportDownloadButtons } from '../../components/ReportDownloadButtons'
 import { Pagination } from '../../components/Pagination'
 import { exportReportToExcel, exportReportToPdf, type ReportColumn } from '../../lib/exportReport'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -27,6 +28,7 @@ import './BillPages.css'
  * write, visible to every other user of this page immediately.
  */
 export function LabourMasterPage() {
+  const { can } = useActionAccess('labour-master')   // 2026-12-14: Menu Access -> Action access
   const [rateType, setRateType] = useState<'withoutPartwise' | 'partwise'>('withoutPartwise')
   const [effectiveDate, setEffectiveDate] = useState('')
   const [search, setSearch] = useState('')
@@ -321,7 +323,7 @@ export function LabourMasterPage() {
       )}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-        <ReportDownloadButtons
+        {can('print') && <ReportDownloadButtons
           disabled={rows.length === 0}
           onExcel={() =>
             rateType === 'withoutPartwise'
@@ -333,7 +335,7 @@ export function LabourMasterPage() {
               ? exportReportToPdf('Labour Master - Without Partwise', 'Labour_Master_Without_Partwise', woColumns, woShown)
               : exportReportToPdf('Labour Master - Partwise', 'Labour_Master_Partwise', pwColumns, pwShown)
           }
-        />
+        />}
         <input
           type="text"
           placeholder="Search Labour Code / Model / Category…"
@@ -396,8 +398,8 @@ export function LabourMasterPage() {
                     <td>{fmtDate(r.effectiveDate)}</td>
                     <td>{r.isActive ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      <button className="btn btn-sm" onClick={() => setEditingWo(r)}>Edit</button>{' '}
-                      <button className="btn btn-sm btn-danger" onClick={() => deleteWo(r)}>Delete</button>
+                      {can('edit') && <button className="btn btn-sm" onClick={() => setEditingWo(r)}>Edit</button>}{' '}
+                      {can('delete') && <button className="btn btn-sm btn-danger" onClick={() => deleteWo(r)}>Delete</button>}
                     </td>
                   </tr>
                 ))
@@ -417,8 +419,8 @@ export function LabourMasterPage() {
                     <td>{fmtDate(r.effectiveDate)}</td>
                     <td>{r.isActive ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      <button className="btn btn-sm" onClick={() => setEditingPw(r)}>Edit</button>{' '}
-                      <button className="btn btn-sm btn-danger" onClick={() => deletePw(r)}>Delete</button>
+                      {can('edit') && <button className="btn btn-sm" onClick={() => setEditingPw(r)}>Edit</button>}{' '}
+                      {can('delete') && <button className="btn btn-sm btn-danger" onClick={() => deletePw(r)}>Delete</button>}
                     </td>
                   </tr>
                 ))}

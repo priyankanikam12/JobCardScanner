@@ -8,6 +8,7 @@ import { ImportExcelButton } from '../../components/ImportExcelButton'
 import { Pagination } from '../../components/Pagination'
 import { exportReportToExcel, exportReportToPdf, type ReportColumn } from '../../lib/exportReport'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 // 2026-10-02 ("for 1 record this full details download in excel pdf only showing currently item
@@ -107,6 +108,7 @@ interface DealerOption {
  * this.
  */
 export function MaterialTransferPage() {
+  const { can } = useActionAccess('material-transfer')   // 2026-12-14: Menu Access -> Action access
   const { profile } = useStaffAuth()
   const isOrgWide = !!profile && ORG_WIDE_ROLES.includes(profile.role)
 
@@ -201,11 +203,11 @@ export function MaterialTransferPage() {
       </p> */}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-        <ReportDownloadButtons
+        {can('print') && <ReportDownloadButtons
           disabled={exportRows.length === 0}
           onExcel={() => exportReportToExcel('Material_Transfer_Report', REPORT_COLUMNS, exportRows)}
           onPdf={() => exportReportToPdf('Material Transfer Report', 'Material_Transfer_Report', REPORT_COLUMNS, exportRows)}
-        />
+        />}
         <ImportExcelButton
           label="Import Doc No List"
           headerCandidates={['Doc No', 'DocNo', 'Document No']}

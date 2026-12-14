@@ -178,6 +178,21 @@ const ATTENDANCE_STYLES = `
     display: inline-block; background: #eef2ff; color: #4338ca; border-radius: 999px;
     padding: 1px 8px; font-size: 11px; margin: 1px 3px 1px 0; white-space: nowrap;
   }
+  .attn-loc-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 260px; }
+  .attn-loc-more {
+    border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; border-radius: 999px;
+    padding: 1px 9px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  }
+  .attn-loc-more:hover { background: #4338ca; color: #fff; }
+  .attn-loc-backdrop {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); z-index: 300;
+    display: flex; align-items: center; justify-content: center; padding: 16px; backdrop-filter: blur(2px);
+  }
+  .attn-loc-modal { width: min(560px, 100%); max-height: 82vh; display: flex; flex-direction: column; background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35); }
+  .attn-loc-modal-head { background: #0a2540; color: #fff; padding: 14px 18px; font-weight: 700; }
+  .attn-loc-modal-body { padding: 14px 18px 4px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .attn-loc-scroll { overflow: auto; max-height: 48vh; border: 1px solid #e2e8f0; border-radius: 10px; }
+  .attn-loc-modal-foot { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-top: 1px solid #e2e8f0; }
 `
 
 /** 2026-09-29 (SECTION 159) - DEFENSIVE, FLAGGED: your screenshot's Location column showed raw
@@ -190,26 +205,67 @@ const ATTENDANCE_STYLES = `
  * JSON, without assuming it's the only possible shape - a plain single location string still
  * renders exactly as before. If this keeps happening, paste AttendanceController.cs's current
  * source (already staged once, but may have changed) and I'll fix the actual field name/type. */
-function formatLocation(loc: string | null): ReactNode {
-  if (!loc) return '-'
+function parseLocations(loc: string | null): string[] {
+  if (!loc) return []
   const trimmed = loc.trim()
   if (trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed)
-      if (Array.isArray(parsed)) {
-        return parsed.length === 0
-          ? '-'
-          : (
-            <>
-              {parsed.map((code, i) => <span key={i} className="attn-loc-chip">{String(code)}</span>)}
-            </>
-          )
-      }
+      if (Array.isArray(parsed)) return parsed.map((c) => String(c).trim()).filter(Boolean)
     } catch {
-      // Not valid JSON after all - fall through and show the raw text below.
+      // Not valid JSON after all - fall through and split the raw text below.
     }
   }
-  return trimmed
+  return trimmed.split(',').map((c) => c.trim()).filter(Boolean)
+}
+
+/** 2026-12-14 ("Location not comma separated like the +41 more screenshot, after clicking open a tab"): first 2 codes as chips, then a "+N more" pill that opens a searchable popup with every code. */
+function LocationCell({ loc, owner }: { loc: string | null; owner?: string }) {
+  const codes = parseLocations(loc)
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  if (codes.length === 0) return <>-</>
+  const SHOW = 2
+  const shown = codes.slice(0, SHOW)
+  const rest = codes.length - shown.length
+  const filtered = codes.filter((c) => c.toLowerCase().includes(q.trim().toLowerCase()))
+  return (
+    <>
+      <span className="attn-loc-wrap">
+        {shown.map((c, i) => <span key={i} className="attn-loc-chip">{c}</span>)}
+        {rest > 0 && (
+          <button type="button" className="attn-loc-more" onClick={() => { setQ(''); setOpen(true) }} title="Show all locations">+{rest} more</button>
+        )}
+      </span>
+      {open && (
+        <div className="attn-loc-backdrop" onClick={() => setOpen(false)}>
+          <div className="attn-loc-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+            <div className="attn-loc-modal-head">{owner ? `${owner} - ` : ''}Locations ({codes.length})</div>
+            <div className="attn-loc-modal-body">
+              <input type="search" autoFocus placeholder="Search location code..." value={q} onChange={(e) => setQ(e.target.value)} />
+              <div className="attn-loc-scroll">
+                <table>
+                  <thead><tr><th style={{ width: 70 }}>Sr No.</th><th>Location code</th></tr></thead>
+                  <tbody>
+                    {filtered.map((c, i) => <tr key={c + i}><td>{i + 1}</td><td><strong>{c}</strong></td></tr>)}
+                    {filtered.length === 0 && <tr><td colSpan={2} className="muted">No match.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="attn-loc-modal-foot">
+              <span className="muted">{filtered.length} of {codes.length} locations</span>
+              <button type="button" className="btn btn-sm" onClick={() => setOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function formatLocation(loc: string | null, owner?: string): ReactNode {
+  return <LocationCell loc={loc} owner={owner} />
 }
 
 // 2026-09-28 ("also in attendance Could not load the staff list for this dealer. Try again." -
@@ -514,7 +570,7 @@ export function AttendancePage() {
                          comment. "-" (not the role) when the roster response has none. */}
                       <td>{s.designation && s.designation.trim() ? s.designation : <span className="muted">-</span>}</td>
                       <td className="muted">{s.role}</td>
-                      <td className="muted">{formatLocation(s.location)}</td>
+                      <td className="muted">{formatLocation(s.location, s.employeeName)}</td>
                       {/* 2026-09-29 (SECTION 159, "make attractive and small table ... this much
                          big dont show"): the 4 separate wrapping status buttons this used to be
                          were the main cause of the oversized rows in your screenshot - once the

@@ -495,7 +495,12 @@ public class RepairBillDocsController : ControllerBase
                 if (string.IsNullOrWhiteSpace(oldIt.ItemCode)) continue;
                 var pu = await _db.PartUploads.FirstOrDefaultAsync(
                     p => p.DealerId == dealerId && p.LocationCode == bill.Location && p.PartNo == oldIt.ItemCode, HttpContext.RequestAborted);
-                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + NetOfCoverage(oldCovered, oldIt.ItemCode, (decimal)oldIt.Qty);
+                if (pu is not null)
+                {
+                    var balBefore = pu.BalQty;
+                    PartStockMath.SetBalQty(pu, (pu.BalQty ?? 0) + NetOfCoverage(oldCovered, oldIt.ItemCode, (decimal)oldIt.Qty));
+                    await PartStockHistory.RecordAsync(_db, pu.DealerId, pu.LocationCode, pu.PartNo, balBefore, pu.BalQty, "Repair Bill edited (old qty returned)", _currentUser.UserName, $"Bill {bill.BillNumber}", HttpContext.RequestAborted);
+                }
             }
         }
 
@@ -684,7 +689,8 @@ public class RepairBillDocsController : ControllerBase
                 var available = pu.BalQty ?? 0;
                 if (requestedQty > available)
                     return $"Insufficient Part Upload stock for '{it.ItemCode}' at this location: available {available}, requested {requestedQty}.";
-                pu.BalQty = available - requestedQty;
+                PartStockMath.SetBalQty(pu, available - requestedQty);
+                await PartStockHistory.RecordAsync(_db, dealerId, pu.LocationCode, pu.PartNo, available, pu.BalQty, "Repair Bill issued", _currentUser.UserName, $"Bill {bill.BillNumber}", HttpContext.RequestAborted);
             }
         }
 
@@ -783,7 +789,7 @@ public class RepairBillDocsController : ControllerBase
     /// (bill.DealerId), not the caller's.
     /// </summary>
     [HttpDelete("{id:guid}")]
-    [Authorize(Policy = Policies.SystemAdminOnly)]
+    [Authorize(Policy = Policies.CorporateAdminUp)]   // 2026-12-14: System Admin AND Corporate Admin only (CorporateAdminUp = those two)
     public async Task<IActionResult> Delete(Guid id)
     {
         var dealerId = _currentUser.DealerId;
@@ -800,7 +806,12 @@ public class RepairBillDocsController : ControllerBase
                 if (string.IsNullOrWhiteSpace(it.ItemCode)) continue;
                 var pu = await _db.PartUploads.FirstOrDefaultAsync(
                     p => p.DealerId == bill.DealerId && p.LocationCode == bill.Location && p.PartNo == it.ItemCode, HttpContext.RequestAborted);
-                if (pu is not null) pu.BalQty = (pu.BalQty ?? 0) + NetOfCoverage(delCovered, it.ItemCode, (decimal)it.Qty);
+                if (pu is not null)
+                {
+                    var balBefore = pu.BalQty;
+                    PartStockMath.SetBalQty(pu, (pu.BalQty ?? 0) + NetOfCoverage(delCovered, it.ItemCode, (decimal)it.Qty));   // 2026-12-14: Bal Amount follows the quantity + a Stock Report history row
+                    await PartStockHistory.RecordAsync(_db, pu.DealerId, pu.LocationCode, pu.PartNo, balBefore, pu.BalQty, "Repair Bill deleted (qty returned)", _currentUser.UserName, $"Bill {bill.BillNumber}", HttpContext.RequestAborted);
+                }
             }
         }
 

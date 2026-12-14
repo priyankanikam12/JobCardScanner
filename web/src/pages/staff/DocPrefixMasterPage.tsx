@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { staffApi } from '../../api/client'
 import { SortTh, StatusBadge, TablePager, TableSearch, useTableView, type Column } from '../../components/TableControls'
 import { NAV_ITEMS } from '../../components/StaffLayout'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -57,6 +58,7 @@ function moduleLabel(key: string): string {
 }
 
 export function DocPrefixMasterPage() {
+  const { can } = useActionAccess('prefix-master')   // 2026-12-14: Menu Access -> Action access
   const [rows, setRows] = useState<PrefixRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -282,8 +284,8 @@ export function DocPrefixMasterPage() {
                       <td>{r.usesFinancialYear ? 'Yes' : 'None'}</td>
                       <td><StatusBadge active={r.isActive} /></td>
                       <td style={{ whiteSpace: 'nowrap' }}>
-                        <button className="btn btn-sm" onClick={() => startEdit(r)}>Edit</button>
-                        <button className="btn btn-sm" onClick={() => toggleActive(r)}>{r.isActive ? 'Deactivate' : 'Reactivate'}</button>
+                        {can('edit') && <button className="btn btn-sm" onClick={() => startEdit(r)}>Edit</button>}
+                        {can('update') && <button className="btn btn-sm" onClick={() => toggleActive(r)}>{r.isActive ? 'Deactivate' : 'Reactivate'}</button>}
                       </td>
                     </tr>
                   ))}

@@ -3,6 +3,7 @@ import { staffApi } from '../../api/client'
 import type { CreateOemModelRequest, OemModel } from '../../types'
 import { Pagination } from '../../components/Pagination'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -33,6 +34,7 @@ function downloadBlob(data: BlobPart, filename: string) {
 }
 
 export function OemModelsPage() {
+  const { can } = useActionAccess('oem-models')   // 2026-12-14: Menu Access -> Action access
   const [rows, setRows] = useState<OemModel[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -128,7 +130,7 @@ export function OemModelsPage() {
       )}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-        <button type="button" className="btn btn-primary btn-sm" onClick={startCreate}>+ New Model</button>
+        {can('edit') && <button type="button" className="btn btn-primary btn-sm" onClick={startCreate}>+ New Model</button>}
         <input
           type="text"
           placeholder="Search Model Name…"
@@ -138,7 +140,7 @@ export function OemModelsPage() {
           style={{ maxWidth: 260 }}
         />
         <button type="button" className="btn btn-sm" onClick={load} disabled={loading}>{loading ? 'Loading…' : '↻ Search'}</button>
-        <button type="button" className="btn btn-sm" onClick={exportExcel}>⬇ Download Excel</button>
+        {can('print') && <button type="button" className="btn btn-sm" onClick={exportExcel}>⬇ Download Excel</button>}
       </div>
       {error && <p className="error-text">{error}</p>}
 
@@ -156,8 +158,8 @@ export function OemModelsPage() {
                 <td>{m.modelShortName ?? '—'}</td>
                 <td>{m.isActive ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  <button className="btn btn-sm" onClick={() => startEdit(m)}>Edit</button>{' '}
-                  <button className="btn btn-sm btn-danger" onClick={() => remove(m)}>Delete</button>
+                  {can('edit') && <button className="btn btn-sm" onClick={() => startEdit(m)}>Edit</button>}{' '}
+                  {can('delete') && <button className="btn btn-sm btn-danger" onClick={() => remove(m)}>Delete</button>}
                 </td>
               </tr>
             ))}

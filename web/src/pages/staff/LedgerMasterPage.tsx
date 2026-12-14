@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import type { CSSProperties } from 'react'
 import { staffApi } from '../../api/client'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -319,6 +320,7 @@ const LEDGER_STYLES = `
 
 export function LedgerMasterPage() {
   const { profile } = useStaffAuth()
+  const { can } = useActionAccess('ledger-master')   // 2026-12-14: Menu Access -> Action access
   const isOrgWide = !!profile && ORG_WIDE_ROLES.includes(profile.role)
 
   const [rows, setRows] = useState<LedgerRow[]>([])
@@ -977,11 +979,11 @@ export function LedgerMasterPage() {
             </select>
           </div>
           <div className="ledger-toolbar">
-            <button className="btn btn-primary" onClick={openAdd}>Add</button>
-            {isOrgWide && <button className="btn" disabled={syncing} onClick={syncErp} title="Copy the Dealer and Company ledgers from the ERP now">{syncing ? 'Syncing…' : '⟳ Sync from ERP'}</button>}
-            <button className="ledger-export-btn" title="Export to Excel (CSV)" disabled={exporting} onClick={exportCsv}>
+            {can('edit') && <button className="btn btn-primary" onClick={openAdd}>Add</button>}
+            {isOrgWide && can('update') && <button className="btn" disabled={syncing} onClick={syncErp} title="Copy the Dealer and Company ledgers from the ERP now">{syncing ? 'Syncing…' : '⟳ Sync from ERP'}</button>}
+            {can('print') && <button className="ledger-export-btn" title="Export to Excel (CSV)" disabled={exporting} onClick={exportCsv}>
               {exporting ? '…' : '⭳'}
-            </button>
+            </button>}
             <input
               className="ledger-search"
               type="text"
@@ -1045,8 +1047,8 @@ export function LedgerMasterPage() {
                     <td data-label="Created Date">{fmtDate(r.createdAt)}</td>
                     <td data-label="Updated Date">{fmtDate(r.updatedAt)}</td>
                     <td data-label="" style={{ whiteSpace: 'nowrap' }}>
-                      {editable && <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); openEdit(r) }}>Edit</button>}{' '}
-                      {editable && canDeleteRow(r) && (
+                      {editable && can('edit') && <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); openEdit(r) }}>Edit</button>}{' '}
+                      {editable && canDeleteRow(r) && can(r.isActive ? 'delete' : 'update') && (
                         <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); toggleActive(r) }}>{r.isActive ? 'Delete' : 'Reactivate'}</button>
                       )}
                     </td>

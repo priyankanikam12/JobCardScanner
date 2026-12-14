@@ -109,6 +109,42 @@ public class MenuAccessController : ControllerBase
         return Ok();
     }
 
+    /// <summary>2026-12-14 - Action access: one row per page + role that an admin customised (allowed actions among view, edit, delete, print, update). Every signed-in user reads it (the web app hides buttons from it).</summary>
+    [HttpGet("actions")]
+    public async Task<IActionResult> GetActions()
+    {
+        var rows = await ActionAccessStore.GetAsync(_db, HttpContext.RequestAborted);
+        return Ok(rows.Select(r => new { navKey = r.NavKey, role = r.Role, actions = ActionAccessStore.Split(r.Actions).ToList() }));
+    }
+
+    /// <summary>Replaces the WHOLE Action-access set (same bulk-replace shape as PUT /api/menu-access). CorporateAdmin / SystemAdmin only. A page + role that is not sent has no row = today's behaviour.</summary>
+    [HttpPut("actions")]
+    public async Task<IActionResult> PutActions([FromBody] List<MenuActionAccessRequest> req)
+    {
+        if (_currentUser.Role is not (StaffRole.CorporateAdmin or StaffRole.SystemAdmin))
+            return Forbid();
+        var valid = new HashSet<string>(ActionAccessStore.Actions);
+        try
+        {
+            await using var tx = await _db.Database.BeginTransactionAsync();
+            await _db.Database.ExecuteSqlRawAsync("DELETE FROM dbo.MenuActionAccess");
+            foreach (var item in req.Where(i => !string.IsNullOrWhiteSpace(i.NavKey) && !string.IsNullOrWhiteSpace(i.Role)).GroupBy(i => (i.NavKey.Trim(), i.Role.Trim())).Select(g => g.Last()))
+            {
+                var actions = string.Join(",", (item.Actions ?? new List<string>()).Select(a => a.Trim().ToLowerInvariant()).Where(valid.Contains).Distinct());
+                await _db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO dbo.MenuActionAccess (NavKey, Role, Actions, UpdatedBy, UpdatedAtUtc) VALUES ({0}, {1}, {2}, {3}, SYSUTCDATETIME())",
+                    item.NavKey.Trim(), item.Role.Trim(), actions, _currentUser.UserName ?? "");
+            }
+            await tx.CommitAsync();
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, new { message = "Run sql/2026-12-14_menu_action_access.sql first. " + ex.GetBaseException().Message });
+        }
+        ActionAccessStore.Invalidate();
+        return Ok();
+    }
+
     private static List<string> SplitRoles(string csv) =>
         string.IsNullOrWhiteSpace(csv)
             ? new List<string>()
@@ -123,3 +159,6 @@ public record MenuAccessOverrideRequest(string NavKey, List<string>? Roles);
 /// <summary>Request body for one role's row in the PUT /api/menu-access/role-modes bulk save -
 /// SECTION 170, see Models/RoleMenuMode.cs.</summary>
 public record RoleMenuModeRequest(string Role, bool OnlyShowChecked);
+
+/// <summary>2026-12-14 - one page + role row of PUT /api/menu-access/actions. Actions = the ALLOWED ones (view, edit, delete, print, update).</summary>
+public record MenuActionAccessRequest(string NavKey, string Role, List<string>? Actions);

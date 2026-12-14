@@ -189,6 +189,11 @@ public class DealerStageReportController : ControllerBase
         }
         var rbByDealer = (await rbQuery.GroupBy(r => r.DealerId).Select(g => new { DealerId = g.Key, Count = g.Count() }).ToListAsync())
             .ToDictionary(x => x.DealerId, x => x.Count);
+        // 2026-12-14 ("Invoiced card = Repair Bill Status Billed; Repair Bills card = Proforma"): Billed and Proforma repair bill counts per dealer, same period / same document date as above.
+        // RepairBillDocStatus.Performa is the Proforma status (the enum spelling); Cancelled bills are in neither.
+        var rbStatusByDealer = (await rbQuery.GroupBy(r => new { r.DealerId, r.Status }).Select(g => new { g.Key.DealerId, g.Key.Status, Count = g.Count() }).ToListAsync());
+        var rbBilledByDealer = rbStatusByDealer.Where(x => x.Status == RepairBillDocStatus.Billed).ToDictionary(x => x.DealerId, x => x.Count);
+        var rbProformaByDealer = rbStatusByDealer.Where(x => x.Status == RepairBillDocStatus.Performa).ToDictionary(x => x.DealerId, x => x.Count);
         var mtByDealer = (await mtQuery.GroupBy(m => m.DealerId).Select(g => new { DealerId = g.Key, Count = g.Count() }).ToListAsync())
             .ToDictionary(x => x.DealerId, x => x.Count);
 
@@ -198,12 +203,12 @@ public class DealerStageReportController : ControllerBase
             dateFrom,
             dateTo,
             dateBasis = byClosed ? "closed" : "created",
-            totals = ToCounts(total, mtByDealer.Values.Sum(), rbByDealer.Values.Sum()),
+            totals = ToCounts(total, mtByDealer.Values.Sum(), rbByDealer.Values.Sum(), rbBilledByDealer.Values.Sum(), rbProformaByDealer.Values.Sum()),
             dealers = dealers.Select(d =>
             {
                 var c = perDealer[d.Id];
                 return new DealerStageRow(d.Id, d.Name, d.Code, c.Created, c.Open, c.InProgress, c.ReadyForDelivery, c.Invoiced, c.Closed, c.Other, c.NotClosed,
-                    mtByDealer.GetValueOrDefault(d.Id), rbByDealer.GetValueOrDefault(d.Id));
+                    mtByDealer.GetValueOrDefault(d.Id), rbByDealer.GetValueOrDefault(d.Id), rbBilledByDealer.GetValueOrDefault(d.Id), rbProformaByDealer.GetValueOrDefault(d.Id));
             }).ToList(),
         });
     }
@@ -479,7 +484,7 @@ public class DealerStageReportController : ControllerBase
     /// `truncated` says the list was cut). Each row carries its item lines so the page can expand it in place.
     /// </summary>
     [HttpGet("repair-bills")]
-    public async Task<IActionResult> RepairBillsForDealer([FromQuery] Guid dealerId, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? locationCodes = null)
+    public async Task<IActionResult> RepairBillsForDealer([FromQuery] Guid dealerId, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? locationCodes = null, [FromQuery] string? billStatus = null)
     {
         var locList = LocCsv(locationCodes);
         var locNames = await LocationNamesAsync(dealerId);
@@ -488,6 +493,7 @@ public class DealerStageReportController : ControllerBase
         if (dealer is null) return NotFound(new { message = "Dealer not found." });
 
         var q = _db.RepairBillDocs.AsNoTracking().Where(r => r.DealerId == dealerId && !r.IsDeleted);
+        q = ApplyBillStatus(q, billStatus);   // 2026-12-14: billed | proforma (blank = every status)
         if (locList.Count > 0)
             q = q.Where(r => (r.Location != null && locOrNames.Contains(r.Location))
                           || (r.JobCard != null && r.JobCard.BaplServiceLocationCode != null && locList.Contains(r.JobCard.BaplServiceLocationCode)));
@@ -553,7 +559,7 @@ public class DealerStageReportController : ControllerBase
     /// SystemAdmin only (the controller's policy). Read-only.
     /// </summary>
     [HttpGet("doc-lines")]
-    public async Task<IActionResult> DocLinesAcrossDealers([FromQuery] string? kind, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? dealerIds)
+    public async Task<IActionResult> DocLinesAcrossDealers([FromQuery] string? kind, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? dealerIds, [FromQuery] string? billStatus = null)
     {
         var isRb = string.Equals(kind, "repairBills", StringComparison.OrdinalIgnoreCase);
         if (!isRb && !string.Equals(kind, "materialTransfers", StringComparison.OrdinalIgnoreCase))
@@ -583,6 +589,7 @@ public class DealerStageReportController : ControllerBase
         if (isRb)
         {
             var q = _db.RepairBillDocs.AsNoTracking().Where(r => !r.IsDeleted && dealerIdList.Contains(r.DealerId));
+            q = ApplyBillStatus(q, billStatus);   // 2026-12-14: billed | proforma (blank = every status)
             if (dateFrom is not null) { var f = dateFrom.Value; q = q.Where(r => r.BillDate >= f); }
             if (dateTo is not null) { var t = dateTo.Value; q = q.Where(r => r.BillDate <= t); }
             totalDocs = await q.CountAsync();
@@ -698,10 +705,20 @@ public class DealerStageReportController : ControllerBase
         return Pretty(own) ?? Pretty(jcName) ?? Pretty(jcCode);
     }
 
-    private static object ToCounts(Counter c, int materialTransfers = 0, int repairBills = 0) => new
+    /// <summary>2026-12-14: billStatus = "billed" (Status Billed) or "proforma" (Status Performa); anything else leaves the query unchanged.</summary>
+    private static IQueryable<RepairBillDoc> ApplyBillStatus(IQueryable<RepairBillDoc> q, string? billStatus)
+    {
+        if (string.Equals(billStatus, "billed", StringComparison.OrdinalIgnoreCase)) return q.Where(r => r.Status == RepairBillDocStatus.Billed);
+        if (string.Equals(billStatus, "proforma", StringComparison.OrdinalIgnoreCase)) return q.Where(r => r.Status == RepairBillDocStatus.Performa);
+        return q;
+    }
+
+    private static object ToCounts(Counter c, int materialTransfers = 0, int repairBills = 0, int repairBillsBilled = 0, int repairBillsProforma = 0) => new
     {
         materialTransfers,
         repairBills,
+        repairBillsBilled,
+        repairBillsProforma,
         created = c.Created,
         open = c.Open,
         inProgress = c.InProgress,
@@ -720,7 +737,7 @@ public class DealerStageReportController : ControllerBase
 
     // PascalCase record members serialize as camelCase JSON (same global naming policy every other
     // controller relies on) - matching web/src/lib/dealerRoleReportExport.ts exactly.
-    private sealed record DealerStageRow(Guid DealerId, string DealerName, string? DealerCode, int Created, int Open, int InProgress, int ReadyForDelivery, int Invoiced, int Closed, int Other, int NotClosed, int MaterialTransfers, int RepairBills);
+    private sealed record DealerStageRow(Guid DealerId, string DealerName, string? DealerCode, int Created, int Open, int InProgress, int ReadyForDelivery, int Invoiced, int Closed, int Other, int NotClosed, int MaterialTransfers, int RepairBills, int RepairBillsBilled = 0, int RepairBillsProforma = 0);
     private sealed record PersonRow(Guid? UserId, string Name, string? Designation, bool Active, int Created, int Open, int InProgress, int ReadyForDelivery, int Invoiced, int Closed, int Other, int NotClosed);
     private sealed record RoleRow(string Role, int Users, int Created, int Open, int InProgress, int ReadyForDelivery, int Invoiced, int Closed, int Other, int NotClosed, List<PersonRow> People);
     private sealed record DocItemRow(string? Code, string? Description, string? ItemType, decimal Qty, decimal Rate, decimal Amount);

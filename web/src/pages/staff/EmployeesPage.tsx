@@ -4,6 +4,7 @@ import { staffApi } from '../../api/client'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
 import { SortTh, StatusBadge, TablePager, TableSearch, useTableView, type Column } from '../../components/TableControls'
 import type { StaffRole } from '../../types'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -137,6 +138,7 @@ const apiErrorMessage = (err: unknown, fallback: string): string => {
 
 export function EmployeesPage() {
   const { profile, hasRole } = useStaffAuth()
+  const { can } = useActionAccess('employees')   // 2026-12-14: Menu Access -> Action access
   const [users, setUsers] = useState<StaffUser[]>([])
   const load = () => staffApi.get<StaffUser[]>('/api/users').then((r) => setUsers(r.data))
   useEffect(() => { load() }, [])
@@ -411,9 +413,9 @@ export function EmployeesPage() {
     <div className="jcx">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <h2 style={{ margin: 0 }}>Dealer Employees</h2>
-        <button className="btn btn-primary" onClick={openAddModal}>
+        {can('edit') && <button className="btn btn-primary" onClick={openAddModal}>
           + Add Employee
-        </button>
+        </button>}
       </div>
       <br/>
 
@@ -455,9 +457,9 @@ export function EmployeesPage() {
                   <td>{u.workLocationCodes.length > 0 ? `${u.workLocationCodes.length} location${u.workLocationCodes.length === 1 ? '' : 's'}` : 'All'}</td>
                   <td><StatusBadge active={u.active} yes="Yes" no="No" /></td>
                   <td style={{ whiteSpace: 'nowrap' }}>
-                    <button className="btn btn-sm" onClick={() => editEmployee(u)}>Edit</button>{' '}
-                    <button className="btn btn-sm" onClick={() => toggleActive(u)}>{u.active ? 'Deactivate' : 'Activate'}</button>{' '}
-                    <button className="btn btn-sm" style={{ color: '#b91c1c' }} onClick={() => deleteEmployee(u)}>Delete</button>{' '}
+                    {can('edit') && <button className="btn btn-sm" onClick={() => editEmployee(u)}>Edit</button>}{' '}
+                    {can('update') && <button className="btn btn-sm" onClick={() => toggleActive(u)}>{u.active ? 'Deactivate' : 'Activate'}</button>}{' '}
+                    {can('delete') && <button className="btn btn-sm" style={{ color: '#b91c1c' }} onClick={() => deleteEmployee(u)}>Delete</button>}{' '}
                     {/* 2026-09-18: icon-only "Grid" toggle (see .btn-icon in global.css) - expands/collapses
                         the full-detail row below. */}
                     <button

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { staffApi } from '../../api/client'
 import { SortTh, StatusBadge, TablePager, TableSearch, useTableView, type Column } from '../../components/TableControls'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -71,6 +72,7 @@ const TOGGLE_LABEL_STYLE: CSSProperties = {
 }
 
 export function ServiceMenuMasterPage() {
+  const { can } = useActionAccess('service-menu-master')   // 2026-12-14: Menu Access -> Action access
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -280,8 +282,8 @@ export function ServiceMenuMasterPage() {
                       <td>{r.sortOrder}</td>
                       <td><StatusBadge active={r.isActive} /></td>
                       <td style={{ whiteSpace: 'nowrap' }}>
-                        <button className="btn btn-sm" onClick={() => startEdit(r)}>Edit</button>
-                        <button className="btn btn-sm" onClick={() => toggleActive(r)}>{r.isActive ? 'Deactivate' : 'Reactivate'}</button>
+                        {can('edit') && <button className="btn btn-sm" onClick={() => startEdit(r)}>Edit</button>}
+                        {can('update') && <button className="btn btn-sm" onClick={() => toggleActive(r)}>{r.isActive ? 'Deactivate' : 'Reactivate'}</button>}
                       </td>
                     </tr>
                   ))}

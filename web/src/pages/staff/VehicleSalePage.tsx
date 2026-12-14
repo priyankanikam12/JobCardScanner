@@ -6,6 +6,7 @@ import { ReportDownloadButtons } from '../../components/ReportDownloadButtons'
 import { Pagination } from '../../components/Pagination'
 import { exportReportToExcel, exportReportToPdf, type ReportColumn } from '../../lib/exportReport'
 import { usePagination } from '../../lib/usePagination'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 // 2026-09-18 "download report excel pdf download button insert in starting row" - the flat column
@@ -173,6 +174,7 @@ const EXPORT_LIMIT = 5000
  * JobCardScannerDb, wins over DMS_SaleBill / DMS_ServiceHistory) since 2026-09-28.
  */
 export function VehicleSalePage() {
+  const { can } = useActionAccess('vehicle-sale')   // 2026-12-14: Menu Access -> Action access
   const [sales, setSales] = useState<DmsBaplDataVehicleSale[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -354,7 +356,7 @@ export function VehicleSalePage() {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-        <ReportDownloadButtons
+        {can('print') && <ReportDownloadButtons
           disabled={total === 0}
           onExcel={async () => {
             const rows = await rowsForExport()
@@ -364,10 +366,10 @@ export function VehicleSalePage() {
             const rows = await rowsForExport()
             if (rows.length) exportReportToPdf('Vehicle Sale Report', 'Vehicle_Sale_Report', REPORT_COLUMNS, rows)
           }}
-        />
-        <button type="button" className="btn btn-sm btn-import" onClick={() => fileInputRef.current?.click()} disabled={importing}>
+        />}
+        {can('update') && <button type="button" className="btn btn-sm btn-import" onClick={() => fileInputRef.current?.click()} disabled={importing}>
           {importing ? 'Parsing…' : '⬆ Import Vehicle Sale Report'}
-        </button>
+        </button>}
         <input
           ref={fileInputRef}
           type="file"

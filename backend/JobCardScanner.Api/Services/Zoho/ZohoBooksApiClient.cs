@@ -264,6 +264,25 @@ public sealed class ZohoBooksApiClient
         return ZohoBooksResult<ZohoInvoice?>.Ok(r.Data!.Invoices.FirstOrDefault(), r.HttpStatus ?? 200, r.ZohoCode ?? 0, r.Message);
     }
 
+    // ============================================================================================================ 9. Locations (2026-12-14)
+
+    /// <summary>GET /locations (scope ZohoBooks.settings.READ) - every location of the organisation, used to avoid creating a location that already exists.</summary>
+    public async Task<ZohoBooksResult<List<ZohoBooksLocation>>> ListLocationsAsync(CancellationToken ct)
+    {
+        var r = await CallAsync<ZohoLocationListResponse>(HttpMethod.Get, "/locations", null, ct);
+        if (!r.Success) return Carry<ZohoLocationListResponse, List<ZohoBooksLocation>>(r);
+        return ZohoBooksResult<List<ZohoBooksLocation>>.Ok(r.Data!.Locations ?? new(), r.HttpStatus ?? 200, r.ZohoCode ?? 0, r.Message);
+    }
+
+    /// <summary>POST /locations (scope ZohoBooks.settings.CREATE). The body is a plain dictionary (null values are left out by the shared serializer options). Zoho refuses when the Location add-on of the licence is used up.</summary>
+    public async Task<ZohoBooksResult<ZohoBooksLocation>> CreateLocationAsync(Dictionary<string, object?> body, CancellationToken ct)
+    {
+        var r = await CallAsync<ZohoLocationCreateResponse>(HttpMethod.Post, "/locations", body, ct);
+        if (!r.Success) return Carry<ZohoLocationCreateResponse, ZohoBooksLocation>(r);
+        if (r.Data!.Locations is null) return ZohoBooksResult<ZohoBooksLocation>.Fail(r.HttpStatus, r.ZohoCode, "Zoho replied without a location.", retryable: false);
+        return ZohoBooksResult<ZohoBooksLocation>.Ok(r.Data.Locations, r.HttpStatus ?? 201, r.ZohoCode ?? 0, r.Message);
+    }
+
     // ============================================================================================================ plumbing
 
     /// <summary>Re-wraps a failed ZohoBooksResult&lt;TFrom&gt; as ZohoBooksResult&lt;TTo&gt; without losing HttpStatus/ZohoCode/Message/Retryable/ConflictingId - used after

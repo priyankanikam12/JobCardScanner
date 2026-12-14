@@ -10,6 +10,7 @@ import { RecordDetailModal } from '../../components/RecordDetailModal'
 import { withInsurerBillTo } from '../../lib/insurerBillTo'
 import { partsMissingFromBill, saveBillAsInvoice, reopenBill } from '../../lib/billMissingParts'
 import { buildRepairBillTaxInvoicePrintHtml, taxInvoiceContextFromJobCard, type TaxInvoiceContext } from '../../lib/repairBillInvoicePrintHtml'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -92,7 +93,8 @@ function startOfMonthIso(): string {
 
 export function RepairBillListPage() {
   const { profile, hasRole } = useStaffAuth()
-  const canDelete = hasRole('SystemAdmin')
+  const { can } = useActionAccess('repair-bill-new')   // 2026-12-14: Menu Access -> Action access
+  const canDelete = hasRole('SystemAdmin') || hasRole('CorporateAdmin')   // 2026-12-14: System Admin and Corporate Admin only
   const navigate = useNavigate()
 
   const [workshops, setWorkshops] = useState<BaplDmsWorkshop[]>([])
@@ -307,7 +309,7 @@ export function RepairBillListPage() {
              earlier month - e.g. one billed on 28.09.2026 - is simply outside the range and looks
              missing. One click searches every date. */}
           <button className="btn btn-sm" disabled={loading} onClick={() => { setListDateFrom(''); setListDateTo(''); loadCombined('', '') }}>All dates</button>
-          <button className="btn btn-sm" onClick={() => navigate('/repair-bill-new')}>+ New Repair Bill</button>
+          {can('edit') && <button className="btn btn-sm" onClick={() => navigate('/repair-bill-new')}>+ New Repair Bill</button>}
         </div>
         {loadError && <p className="muted" style={{ color: '#b91c1c' }}>{loadError}</p>}
       </div>
@@ -337,7 +339,7 @@ export function RepairBillListPage() {
             {pageRows.map((r, i) => (
               <tr
                 key={r.id}
-                onClick={() => (r.status === 'Performa' ? navigate(`/repair-bill-new?editId=${r.id}`) : setViewingBill(r))}
+                onClick={() => { if (!can('view')) return; if (r.status === 'Performa') { if (can('edit')) navigate(`/repair-bill-new?editId=${r.id}`); else setViewingBill(r) } else setViewingBill(r) }}
                 style={{ cursor: 'pointer' }}
                 title={r.status === 'Performa' ? 'Click to open and edit this Proforma bill' : 'Click to view full details'}
               >
@@ -357,10 +359,10 @@ export function RepairBillListPage() {
                 <td>{r.modifiedBy ?? '—'}</td>
                 <td onClick={(e) => e.stopPropagation()}>
                   <div style={{ display: 'flex', gap: 4 }}>
-                    {r.status === 'Performa' && (
+                    {r.status === 'Performa' && can('edit') && (
                       <button className="btn btn-icon" onClick={() => navigate(`/repair-bill-new?editId=${r.id}`)} title="Edit this Proforma bill">✎</button>
                     )}
-                    {r.status === 'Billed' && (
+                    {r.status === 'Billed' && can('print') && (
                       <button
                         className="btn btn-icon"
                         disabled={printingId === r.id}
@@ -370,11 +372,11 @@ export function RepairBillListPage() {
                         {printingId === r.id ? '…' : '🖨'}
                       </button>
                     )}
-                    {canDelete && r.status === 'Billed' && (
+                    {canDelete && can('update') && r.status === 'Billed' && (
                       <button className="btn btn-icon" onClick={() => reopen(r)} title="Reopen to Proforma (SystemAdmin only, reason required)">↺</button>
                     )}
-                    {canDelete && (
-                      <button className="btn btn-icon btn-danger" onClick={() => deleteBill(r.id)} title="Delete (SystemAdmin only)">✕</button>
+                    {canDelete && can('delete') && (
+                      <button className="btn btn-icon btn-danger" onClick={() => deleteBill(r.id)} title="Delete (SystemAdmin / CorporateAdmin only)">✕</button>
                     )}
                   </div>
                 </td>
@@ -417,7 +419,7 @@ export function RepairBillListPage() {
           itemColumns={billItemColumns}
           itemRows={billItemRows}
           actions={
-            viewingBill.status === 'Performa' ? (
+            viewingBill.status === 'Performa' && can('update') ? (
               <button
                 className="btn btn-primary btn-sm"
                 disabled={convertingId === viewingBill.id}
@@ -425,7 +427,7 @@ export function RepairBillListPage() {
               >
                 {convertingId === viewingBill.id ? 'Saving…' : 'Save as Invoice'}
               </button>
-            ) : viewingBill.status === 'Billed' ? (
+            ) : viewingBill.status === 'Billed' && can('print') ? (
               <button
                 className="btn btn-primary btn-sm"
                 disabled={printingId === viewingBill.id}

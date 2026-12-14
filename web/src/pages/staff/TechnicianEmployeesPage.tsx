@@ -3,6 +3,7 @@ import { staffApi } from '../../api/client'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
 import { SortTh, StatusBadge, TablePager, TableSearch, useTableView, type Column } from '../../components/TableControls'
 import type { BaplDmsWorkshop, Technician } from '../../types'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 /**
@@ -55,6 +56,7 @@ interface DealerOption { id: string; name: string; code?: string; baplDmsDealerC
 
 export function TechnicianEmployeesPage() {
   const { profile, hasRole } = useStaffAuth()
+  const { can } = useActionAccess('technician-employees')   // 2026-12-14: Menu Access -> Action access
   const canManage = hasRole('Supervisor', 'DealerAdmin', 'CorporateAdmin', 'SystemAdmin')
   // 2026-10-23 ("in login of systemadmin and corporate admin all Technician Employee not showing"): a Corporate / System Admin has no dealer of its own, and the API answered with an EMPTY list unless a
   // dealerId was passed - which this page never did (the "KNOWN GAP" in this file's header). Now the page asks for every dealer's technicians (allDealers=true), shows a Dealer column, offers a Dealer
@@ -174,7 +176,7 @@ export function TechnicianEmployeesPage() {
     <div className="jcx">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <h2 style={{ margin: 0 }}>Technician Employee</h2>
-        {canManage && (
+        {canManage && can('edit') && (
           <button className="btn btn-primary" onClick={openAddModal}>
             + Add Technician
           </button>
@@ -232,9 +234,9 @@ export function TechnicianEmployeesPage() {
                   <td><StatusBadge active={t.active} yes="Yes" no="No" /></td>
                   {canManage && (
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      <button className="btn btn-sm" onClick={() => editTechnician(t)}>Edit</button>
-                      <button className="btn btn-sm" onClick={() => toggleActive(t)}>{t.active ? 'Deactivate' : 'Activate'}</button>
-                      <button className="btn btn-sm" style={{ color: '#b91c1c' }} onClick={() => remove(t)}>Delete</button>
+                      {can('edit') && <button className="btn btn-sm" onClick={() => editTechnician(t)}>Edit</button>}
+                      {can('update') && <button className="btn btn-sm" onClick={() => toggleActive(t)}>{t.active ? 'Deactivate' : 'Activate'}</button>}
+                      {can('delete') && <button className="btn btn-sm" style={{ color: '#b91c1c' }} onClick={() => remove(t)}>Delete</button>}
                     </td>
                   )}
                 </tr>

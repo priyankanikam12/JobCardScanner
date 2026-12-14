@@ -6,7 +6,7 @@
 // In Progress / Ready for Delivery / Invoiced / Closed / Other, and a second pair of exports added
 // for the dealer-wise summary (the page's "all dealers" view). Self-contained on purpose: it talks to
 // `xlsx` and `jspdf`/`jspdf-autotable` directly (all three are already in web/package.json).
-// Dates are DD.MM.YYYY and times IST, per the org's reporting standard.
+// Dates are DD/MM/YYYY and times IST (2026-12-14: separator changed from . to / on request).
 import * as XLSX from 'xlsx'
 import jsPDF from 'jspdf'
 import autoTable from 'jspdf-autotable'
@@ -74,6 +74,10 @@ export interface DealerStageReport {
 export interface DocCounts {
   materialTransfers: number
   repairBills: number
+  /** 2026-12-14: Repair Bills with Status Billed (the "Repair Bill (Invoiced)" card). */
+  repairBillsBilled: number
+  /** 2026-12-14: Repair Bills with Status Proforma (the "Proforma" card). */
+  repairBillsProforma: number
 }
 export interface DealerStageSummaryRow extends StageCounts, DocCounts {
   dealerId: string
@@ -150,19 +154,19 @@ const parseUtc = (iso: string): Date => new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(i
 const IST_OFFSET_MS = 330 * 60 * 1000
 const istDate = (iso: string) => new Date(parseUtc(iso).getTime() + IST_OFFSET_MS)
 
-/** DD.MM.YYYY HH:MM (IST). */
+/** DD/MM/YYYY HH:MM (IST). */
 export function fmtDateTime(iso?: string | null): string {
   if (!iso) return '-'
   const d = istDate(iso)
   if (Number.isNaN(d.getTime())) return '-'
-  return `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+  return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
 }
 
-/** "2026-10-05" (a date-only value from the API) -> DD.MM.YYYY, no timezone shifting. */
+/** "2026-10-05" (a date-only value from the API) -> DD/MM/YYYY, no timezone shifting. */
 export const fmtDateOnly = (v: string | null): string => {
   if (!v) return ''
   const [y, m, d] = v.split('-')
-  return d && m && y ? `${d}.${m}.${y}` : v
+  return d && m && y ? `${d}/${m}/${y}` : v
 }
 
 export function periodLabel(r: { dateFrom: string | null; dateTo: string | null; dateBasis?: string }): string {
@@ -201,15 +205,20 @@ const jobRows = (r: DealerStageReport, limit?: number): (string | number)[][] =>
     j.createdBy, j.role, j.chassisNo ?? '-', j.regNo ?? '-', j.customerName ?? '-', j.location ?? '-',
   ])
 
-const SUMMARY_HEAD = ['Dealer', 'Code', ...STAGE_LABELS, 'Material Transfers', 'Repair Bills']
-const summaryRows = (s: DealerStageSummary): (string | number)[][] => s.dealers.map((d) => [d.dealerName, d.dealerCode ?? '-', ...countsRow(d), d.materialTransfers, d.repairBills])
-const summaryTotalRow = (s: DealerStageSummary): (string | number)[] => ['TOTAL', '', ...countsRow(s.totals), s.totals.materialTransfers, s.totals.repairBills]
+// 2026-12-14: the dealer-wise summary no longer has the job-card "Invoiced" and "Closed" columns - Invoiced is now the Repair Bill (Invoiced) = Billed repair bills count, and the old "Repair Bills" column is Proforma.
+const SUMMARY_STAGE_COLUMNS = STAGE_COLUMNS.filter((c) => c.key !== 'invoiced' && c.key !== 'closed')
+const summaryCounts = (c: StageCounts & DocCounts): number[] => [
+  ...SUMMARY_STAGE_COLUMNS.map((s) => c[s.key]), c.materialTransfers, c.repairBillsBilled ?? 0, c.repairBillsProforma ?? 0,
+]
+const SUMMARY_HEAD = ['Dealer', 'Code', ...SUMMARY_STAGE_COLUMNS.map((s) => s.label), 'Material Transfers', 'Repair Bill (Invoiced)', 'Proforma']
+const summaryRows = (s: DealerStageSummary): (string | number)[][] => s.dealers.map((d) => [d.dealerName, d.dealerCode ?? '-', ...summaryCounts(d)])
+const summaryTotalRow = (s: DealerStageSummary): (string | number)[] => ['TOTAL', '', ...summaryCounts(s.totals)]
 
 const DEFINITION_NOTES = [
-  'Created = job cards created in the period. Open / In Progress / Ready for Delivery / Invoiced / Other split them with no overlap.',
+  'Created = job cards created in the period. Open / In Progress / Ready for Delivery / Other split them (with the job cards that were invoiced) with no overlap.',
   'Open = work not started · In Progress = technician timer started · Ready for Delivery / Invoiced = current workflow stage · Other = cancelled, pending or closed without an invoice.',
-  'Closed = Status Closed (an Invoiced job card is closed, so Closed overlaps Invoiced and is not part of the split).',
-  'Material Transfers / Repair Bills = documents dated in the period (any status; deleted Repair Bills excluded) - dated by the document, not the job card.',
+  'Repair Bill (Invoiced) = Repair Bills with Bill Status Billed; Proforma = Repair Bills with Bill Status Proforma (deleted and cancelled bills excluded) - dated by the bill date, not the job card.',
+  'Material Transfers = documents dated in the period (any status) - dated by the document, not the job card.',
   'Not Closed = every job card that is neither Closed nor Cancelled (the dashboard\'s Open Job Cards Count) - it overlaps the buckets and is not part of the split.',
 ]
 
@@ -355,7 +364,7 @@ export function exportDealerRoleReportPdf(r: DealerStageReport): void {
 export function exportDealerSummaryPdf(s: DealerStageSummary): void {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
   pdfHeader(doc, 'Dealer-wise Job Card Summary', [`Period: ${periodLabel(s)}`], s.generatedAt)
-  pdfTiles(doc, [...STAGE_COLUMNS.map((c) => [c.label, s.totals[c.key]] as [string, number]), ['Material Transfers', s.totals.materialTransfers], ['Repair Bills', s.totals.repairBills]], 30)
+  pdfTiles(doc, [...SUMMARY_STAGE_COLUMNS.map((c) => [c.label, s.totals[c.key]] as [string, number]), ['Material Transfers', s.totals.materialTransfers], ['Repair Bill (Invoiced)', s.totals.repairBillsBilled ?? 0], ['Proforma', s.totals.repairBillsProforma ?? 0]], 30)
   autoTable(doc, {
     ...tableBase, startY: 54, head: [SUMMARY_HEAD], body: summaryRows(s).map((row) => row.map(String)),
     foot: [summaryTotalRow(s).map(String)], footStyles: { fillColor: [232, 238, 247], textColor: 30, fontStyle: 'bold' },

@@ -7,6 +7,7 @@ import { useStaffAuth } from '../../auth/StaffAuthContext'
 import type { JobCardListResponse, JobCardSummary, JobCardStatus } from '../../types'
 import { StatusBadge } from '../../components/StatusBadge'
 import { MultiSelectDropdown } from '../../components/MultiSelectDropdown'
+import { useActionAccess } from '../../lib/actionAccess'
 import './BillPages.css'
 
 const STATUSES: JobCardStatus[] = ['Open', 'InProgress', 'PendingCustomerApproval', 'PendingQc', 'PendingClosure', 'PendingInvoice', 'Closed', 'Cancelled']
@@ -35,10 +36,11 @@ export function JobCardsListPage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const { hasRole, profile } = useStaffAuth()
+  const { can } = useActionAccess('jobcards')   // 2026-12-14: Menu Access -> Action access
   // 2026-10-12 ("on systemadmin and corporateadmin login the job card list shows who created the job card"): head-office logins get a "Created By" column after Created.
   const showCreatedBy = hasRole('CorporateAdmin', 'SystemAdmin')
   // 2026-12-07: CorporateAdmin / SystemAdmin may delete a job card (reason mandatory; refused by the server while it has bills / transfers / an invoice).
-  const canDeleteJobCard = hasRole('CorporateAdmin', 'SystemAdmin')
+  const canDeleteJobCard = hasRole('CorporateAdmin', 'SystemAdmin') && can('delete')
   const deleteJobCard = (jc: JobCardSummary) => {
     const reason = window.prompt(`Delete job card ${jc.jobCardNumber}? This cannot be undone.\n\nType the reason (min 10 characters):`)
     if (reason === null) return
