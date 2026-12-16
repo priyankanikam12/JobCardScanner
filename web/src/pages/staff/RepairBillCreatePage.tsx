@@ -111,6 +111,9 @@ const splitGst = (gstPct: number, taxMode: TaxMode) =>
     ? { cgstPct: 0, sgstPct: 0, igstPct: gstPct }
     : { cgstPct: gstPct / 2, sgstPct: gstPct / 2, igstPct: 0 }
 
+/** 2026-12-16: today's date in IST as yyyy-MM-dd (toISOString() gives the UTC date, which is still yesterday before 05:30 IST). */
+const istToday = (): string => new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10)
+
 export function RepairBillCreatePage() {
   const { profile } = useStaffAuth()
   const navigate = useNavigate()
@@ -144,7 +147,7 @@ export function RepairBillCreatePage() {
   const [billType, setBillType] = useState('Cash')
   const [issueType, setIssueType] = useState('')
   const [partyState, setPartyState] = useState<string | null>(null)
-  const [billDate, setBillDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [billDate, setBillDate] = useState(() => istToday())
   const [remarks, setRemarks] = useState('')
   const [items, setItems] = useState<DraftItem[]>([])
   const nextManualKeyRef = useRef(2)
@@ -408,6 +411,8 @@ export function RepairBillCreatePage() {
     setPartyState(job.partyState ?? null)
     setVehicleModel(job.vehicleType || null)
     setJobDate(job.jobDate || null)
+    // 2026-12-16: a bill is never dated before its job card - pull the date forward if it was earlier
+    if (job.jobDate) setBillDate((d) => (d < job.jobDate!.slice(0, 10) ? job.jobDate!.slice(0, 10) : d))
     setOdometer(job.odometer ?? null)
     setTechnician(job.technician || null)
     setShowJobSearch(false)
@@ -427,7 +432,7 @@ export function RepairBillCreatePage() {
     setBillType('Cash'); setIssueType(''); setRemarks('')
     setInsuranceCompanyName(''); setInsuranceDescription(''); setSurveyorName(''); setSurveyorContactNumber('')
     setPolicyNo(''); setInsuranceValidTill(''); setZeroDepreciation(false); setShowInsurance(false); setTotalDiscount('0'); setAmountReceived('0')
-    setBillDate(new Date().toISOString().slice(0, 10))
+    setBillDate(istToday())
     nextManualKeyRef.current = 2
     setItems([])
     resetDraftLabour()
@@ -444,7 +449,7 @@ export function RepairBillCreatePage() {
 
         setBillType(bill.billType || 'Cash')
         setIssueType(bill.issueType || '')
-        setBillDate(bill.billDate ? bill.billDate.slice(0, 10) : new Date().toISOString().slice(0, 10))
+        setBillDate(bill.billDate ? bill.billDate.slice(0, 10) : istToday())
         setRemarks(bill.remarks || '')
         setPartyName(bill.partyName)
         setRegNo(bill.regNo || '')
@@ -536,6 +541,7 @@ export function RepairBillCreatePage() {
     setSaveError(null)
     setSaveOk(null)
     if (!partyName.trim()) { setSaveError('Party Name is required.'); return }
+    if (jobDate && billDate && billDate < jobDate.slice(0, 10)) { setSaveError(`Bill Date cannot be before the Job Card created date (${jobDate.slice(8, 10)}/${jobDate.slice(5, 7)}/${jobDate.slice(0, 4)}).`); return }
     // Insurance (2026-10-07): the section is on, so an insurance company must have been picked from the Insurance ledger list.
     if (showInsurance && !insuranceCompanyName.trim()) { setSaveError('Select the Insurance company from the list, or click "Remove Insurance".'); return }
     if (showInsurance && surveyorContactNumber && !/^\d{10}$/.test(surveyorContactNumber)) { setSaveError('Surveyor Contact No must be exactly 10 digits.'); return }
@@ -748,7 +754,7 @@ export function RepairBillCreatePage() {
           </div>
           <div className="field">
             <label>Bill Date</label>
-            <input type="date" value={billDate} onChange={(e) => setBillDate(e.target.value)} disabled={!jobCardId} />
+            <input type="date" value={billDate} min={jobDate ? jobDate.slice(0, 10) : undefined} onChange={(e) => setBillDate(e.target.value)} disabled={!jobCardId} />
           </div>
           <div className="field">
             <label>Remarks</label>

@@ -559,7 +559,7 @@ public class DealerStageReportController : ControllerBase
     /// SystemAdmin only (the controller's policy). Read-only.
     /// </summary>
     [HttpGet("doc-lines")]
-    public async Task<IActionResult> DocLinesAcrossDealers([FromQuery] string? kind, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? dealerIds, [FromQuery] string? billStatus = null)
+    public async Task<IActionResult> DocLinesAcrossDealers([FromQuery] string? kind, [FromQuery] DateOnly? dateFrom, [FromQuery] DateOnly? dateTo, [FromQuery] string? dealerIds, [FromQuery] string? billStatus = null, [FromQuery] string? locationCodes = null)
     {
         var isRb = string.Equals(kind, "repairBills", StringComparison.OrdinalIgnoreCase);
         if (!isRb && !string.Equals(kind, "materialTransfers", StringComparison.OrdinalIgnoreCase))
@@ -582,6 +582,10 @@ public class DealerStageReportController : ControllerBase
         foreach (var r in locRows)
             if (!string.IsNullOrWhiteSpace(r.LocationCode)) locNames[r.LocationCode.Trim()] = string.IsNullOrWhiteSpace(r.LocationName) ? r.LocationCode.Trim() : r.LocationName!.Trim();
 
+        // 2026-12-16 ("download according to the selected filter, not every service location"): the Service Location dropdown of the page is honoured here too.
+        var locList = LocCsv(locationCodes);
+        var locOrNames = LocFilterValues(locList, locNames);
+
         var lines = new List<DocLineRow>();
         int totalDocs, shownDocs = 0;
         var truncated = false;
@@ -590,6 +594,9 @@ public class DealerStageReportController : ControllerBase
         {
             var q = _db.RepairBillDocs.AsNoTracking().Where(r => !r.IsDeleted && dealerIdList.Contains(r.DealerId));
             q = ApplyBillStatus(q, billStatus);   // 2026-12-14: billed | proforma (blank = every status)
+            if (locList.Count > 0)
+                q = q.Where(r => (r.Location != null && locOrNames.Contains(r.Location))
+                              || (r.JobCard != null && r.JobCard.BaplServiceLocationCode != null && locList.Contains(r.JobCard.BaplServiceLocationCode)));
             if (dateFrom is not null) { var f = dateFrom.Value; q = q.Where(r => r.BillDate >= f); }
             if (dateTo is not null) { var t = dateTo.Value; q = q.Where(r => r.BillDate <= t); }
             totalDocs = await q.CountAsync();
@@ -611,17 +618,20 @@ public class DealerStageReportController : ControllerBase
                     lines.Add(new DocLineRow(b.Id, "Repair Bill", d.Name, d.Code, loc, b.BillNumber, b.BillDate, b.Status.ToString(), b.BillType, b.PartyName, b.JobCard?.JobCardNumber, reg, chassis, model,
                         n, i.ItemType.ToString(), i.ItemCode, i.ItemDescription, i.HsnCode, i.IssueType, (decimal)i.Qty, null, i.Rate, i.DiscountType, i.DiscountValue,
                         i.TaxableAmount, i.CgstPct, i.SgstPct, i.IgstPct, i.CgstAmount, i.SgstAmount, i.IgstAmount, i.TotalAmount,
-                        b.TotalAmount, b.TotalDiscount, b.CreatedBy?.Name, b.CreatedAt, null, null, b.InsuranceCompanyName, b.Remarks));
+                        b.TotalAmount, b.TotalDiscount, b.CreatedBy?.Name, b.CreatedAt, null, null, b.InsuranceCompanyName, b.Remarks) { JobCardCreatedAt = b.JobCard?.CreatedAt });
                 }
                 if (n == 0)
                     lines.Add(new DocLineRow(b.Id, "Repair Bill", d.Name, d.Code, loc, b.BillNumber, b.BillDate, b.Status.ToString(), b.BillType, b.PartyName, b.JobCard?.JobCardNumber, reg, chassis, model,
                         0, "-", "-", "(no item lines)", null, null, 0m, null, 0m, null, null, null, null, null, null, null, null, null, 0m,
-                        b.TotalAmount, b.TotalDiscount, b.CreatedBy?.Name, b.CreatedAt, null, null, b.InsuranceCompanyName, b.Remarks));
+                        b.TotalAmount, b.TotalDiscount, b.CreatedBy?.Name, b.CreatedAt, null, null, b.InsuranceCompanyName, b.Remarks) { JobCardCreatedAt = b.JobCard?.CreatedAt });
             }
         }
         else
         {
             var q = _db.MaterialTransferDocs.AsNoTracking().Where(m => dealerIdList.Contains(m.DealerId));
+            if (locList.Count > 0)
+                q = q.Where(m => (m.Location != null && locOrNames.Contains(m.Location))
+                              || (m.JobCard != null && m.JobCard.BaplServiceLocationCode != null && locList.Contains(m.JobCard.BaplServiceLocationCode)));
             if (dateFrom is not null) { var f = dateFrom.Value; q = q.Where(m => m.TransferDate >= f); }
             if (dateTo is not null) { var t = dateTo.Value; q = q.Where(m => m.TransferDate <= t); }
             totalDocs = await q.CountAsync();
@@ -643,12 +653,12 @@ public class DealerStageReportController : ControllerBase
                     lines.Add(new DocLineRow(m.Id, "Material Transfer", d.Name, d.Code, loc, m.TransferNumber, m.TransferDate, m.Status.ToString(), m.TransferType.ToString(), m.PartyName, m.JobCard?.JobCardNumber, reg, chassis, model,
                         n, i.ItemType.ToString(), i.ItemCode, i.ItemDescription, i.HsnCode, i.IssueType ?? m.IssueType, (decimal)i.Qty, i.Mrp, i.Rate, null, null,
                         null, null, null, null, null, null, null, i.Amount,
-                        m.TotalAmount, null, m.CreatedBy?.Name, m.CreatedAt, i.Technician?.Name ?? m.Technician?.Name, i.SerialNo, null, m.Remarks));
+                        m.TotalAmount, null, m.CreatedBy?.Name, m.CreatedAt, i.Technician?.Name ?? m.Technician?.Name, i.SerialNo, null, m.Remarks) { JobCardCreatedAt = m.JobCard?.CreatedAt });
                 }
                 if (n == 0)
                     lines.Add(new DocLineRow(m.Id, "Material Transfer", d.Name, d.Code, loc, m.TransferNumber, m.TransferDate, m.Status.ToString(), m.TransferType.ToString(), m.PartyName, m.JobCard?.JobCardNumber, reg, chassis, model,
                         0, "-", "-", "(no item lines)", null, null, 0m, null, 0m, null, null, null, null, null, null, null, null, null, 0m,
-                        m.TotalAmount, null, m.CreatedBy?.Name, m.CreatedAt, m.Technician?.Name, null, null, m.Remarks));
+                        m.TotalAmount, null, m.CreatedBy?.Name, m.CreatedAt, m.Technician?.Name, null, null, m.Remarks) { JobCardCreatedAt = m.JobCard?.CreatedAt });
             }
         }
 
@@ -745,7 +755,11 @@ public class DealerStageReportController : ControllerBase
     private sealed record DocLineRow(Guid DocId, string DocType, string DealerName, string? DealerCode, string? Location, string DocNumber, DateOnly DocDate, string DocStatus, string? DocSubType, string? PartyName,
         string? JobCardNo, string? RegNo, string? ChassisNo, string? Model, int LineNo, string ItemType, string ItemCode, string ItemDescription, string? Hsn, string? IssueType, decimal Qty, decimal? Mrp, decimal Rate,
         string? DiscountType, decimal? DiscountValue, decimal? Taxable, decimal? CgstPct, decimal? SgstPct, decimal? IgstPct, decimal? CgstAmt, decimal? SgstAmt, decimal? IgstAmt, decimal LineTotal,
-        decimal DocTotal, decimal? BillDiscount, string? CreatedBy, DateTime CreatedAt, string? Technician, string? SerialNo, string? InsuranceCompany, string? Remarks);
+        decimal DocTotal, decimal? BillDiscount, string? CreatedBy, DateTime CreatedAt, string? Technician, string? SerialNo, string? InsuranceCompany, string? Remarks)
+    {
+        /// <summary>2026-12-16: the linked job card's created time (UTC) - shown as "Job Card Created (IST)" next to the Job Card No in the Excel / PDF.</summary>
+        public DateTime? JobCardCreatedAt { get; init; }
+    }
     private sealed record JobListRow(Guid Id, string JobCardNumber, string DealerName, string? DealerCode, string? LocationCode, string? LocationName, DateTime CreatedAt, DateTime? ClosedAt, string Status, string? Stage, string Bucket, string CreatedBy, string Role, string? Designation, string? CustomerName, string? CustomerMobile, string? Model, string? RegNo, string? ChassisNo,
         string? BillNumber, string? BillStatus, decimal? PartsAmount, decimal? LabourAmount, decimal? TotalAmount, string? Parts, string? Labour);
     private sealed record BillSummary(string BillNumber, string BillStatus, decimal PartsAmount, decimal LabourAmount, decimal TotalAmount, string Parts, string Labour);

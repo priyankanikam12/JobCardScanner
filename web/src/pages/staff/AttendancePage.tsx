@@ -49,6 +49,7 @@
  * Designation column would just repeat the same value.
  */
 import { useEffect, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { staffApi } from '../../api/client'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
 
@@ -156,43 +157,55 @@ function isForbidden(err: unknown): boolean {
 // reused by all three tables on this page (dealer summary, staff roster, self view) so the whole
 // page reads as one compact, consistent design rather than three different table styles.
 const ATTENDANCE_STYLES = `
-  .attn-table-wrap { overflow-x: auto; border: 1px solid #e5e7eb; border-radius: 10px; }
-  .attn-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .attn-table th {
-    text-align: left; padding: 8px 12px; background: #f8fafc; font-weight: 600;
-    color: #475569; border-bottom: 1px solid #e5e7eb; white-space: nowrap;
-  }
-  .attn-table td { padding: 6px 12px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; line-height: 1.3; }
+  .attn-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 16px; }
+  .attn-head h2 { margin: 0 0 2px; }
+  .attn-datebox { width: 190px; }
+  .attn-datebox label { margin-bottom: 4px; }
+  .attn-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .attn-tile { text-align: left; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 14px; cursor: pointer; transition: box-shadow .15s, transform .15s, border-color .15s; font-family: inherit; }
+  .attn-tile:hover { box-shadow: 0 6px 16px rgba(15,23,42,.08); transform: translateY(-1px); }
+  .attn-tile.active { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.18); }
+  .attn-tile .n { display: block; font-size: 24px; font-weight: 800; line-height: 1.1; color: #0f172a; }
+  .attn-tile .l { display: block; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #64748b; margin-top: 2px; }
+  .attn-tile.t-present .n { color: #15803d; } .attn-tile.t-absent .n { color: #b91c1c; }
+  .attn-tile.t-halfday .n { color: #b45309; } .attn-tile.t-onleave .n { color: #475569; } .attn-tile.t-none .n { color: #6366f1; }
+  .attn-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .attn-toolbar input[type="search"] { max-width: 340px; }
+  .attn-count { margin-left: auto; font-size: 12.5px; color: #64748b; }
+  .attn-table-wrap { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; box-shadow: 0 1px 2px rgba(15,23,42,.05); }
+  .attn-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .attn-table thead th { position: sticky; top: 0; text-align: left; padding: 11px 14px; background: #f8fafc; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #475569; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+  .attn-table td { padding: 10px 14px; border-bottom: 1px solid #eef2f7; vertical-align: middle; }
   .attn-table tbody tr:last-child td { border-bottom: none; }
-  .attn-table tbody tr:hover { background: #f8fafc; }
-  .attn-status-select {
-    padding: 3px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 12px;
-    min-width: 108px; background: #fff; color: #334155;
-  }
-  .attn-status-select.present { border-color: #16a34a; color: #15803d; font-weight: 600; }
-  .attn-status-select.absent { border-color: #dc2626; color: #b91c1c; font-weight: 600; }
-  .attn-status-select.halfday { border-color: #d97706; color: #b45309; font-weight: 600; }
-  .attn-status-select.onleave { border-color: #64748b; color: #475569; font-weight: 600; }
-  .attn-time-input { padding: 2px 6px; font-size: 12px; width: 88px; }
-  .attn-loc-chip {
-    display: inline-block; background: #eef2ff; color: #4338ca; border-radius: 999px;
-    padding: 1px 8px; font-size: 11px; margin: 1px 3px 1px 0; white-space: nowrap;
-  }
-  .attn-loc-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 260px; }
-  .attn-loc-more {
-    border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; border-radius: 999px;
-    padding: 1px 9px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;
-  }
+  .attn-table tbody tr:hover td { background: #f5f8ff; }
+  .attn-person { display: flex; align-items: center; gap: 10px; font-weight: 600; color: #0f172a; }
+  .attn-avatar { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #eef2ff; color: #4338ca; font-size: 12px; font-weight: 800; border: 1px solid #e0e7ff; }
+  .attn-pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #f1f5f9; color: #475569; white-space: nowrap; }
+  .attn-pill.role { background: #ecfeff; color: #0e7490; }
+  .attn-pill.desig { background: #f3eefe; color: #6d28d9; }
+  .attn-status-select { padding: 6px 28px 6px 12px; border-radius: 999px; border: 1px solid #cbd5e1; font-size: 13px; min-width: 128px; width: auto; background-color: #fff; color: #334155; font-weight: 600; cursor: pointer; }
+  .attn-status-select.present { border-color: #86efac; background-color: #f0fdf4; color: #15803d; }
+  .attn-status-select.absent { border-color: #fca5a5; background-color: #fef2f2; color: #b91c1c; }
+  .attn-status-select.halfday { border-color: #fcd34d; background-color: #fffbeb; color: #b45309; }
+  .attn-status-select.onleave { border-color: #cbd5e1; background-color: #f1f5f9; color: #475569; }
+  .attn-time-input { width: 130px; padding: 6px 10px; font-size: 13px; border-radius: 10px; }
+  .attn-loc-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 280px; }
+  .attn-loc-chip { display: inline-block; background: #e6f6ee; color: #0e7a4f; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .attn-loc-more { border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; box-shadow: none; }
   .attn-loc-more:hover { background: #4338ca; color: #fff; }
-  .attn-loc-backdrop {
-    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); z-index: 300;
-    display: flex; align-items: center; justify-content: center; padding: 16px; backdrop-filter: blur(2px);
-  }
-  .attn-loc-modal { width: min(560px, 100%); max-height: 82vh; display: flex; flex-direction: column; background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35); }
-  .attn-loc-modal-head { background: #0a2540; color: #fff; padding: 14px 18px; font-weight: 700; }
-  .attn-loc-modal-body { padding: 14px 18px 4px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-  .attn-loc-scroll { overflow: auto; max-height: 48vh; border: 1px solid #e2e8f0; border-radius: 10px; }
+  .attn-loc-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,.5); z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 16px; backdrop-filter: blur(2px); }
+  .attn-loc-modal { width: min(560px, 100%); max-height: 84vh; display: flex; flex-direction: column; background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgba(15,23,42,.35); text-transform: none; }
+  .attn-loc-modal-head { background: #6b72a5; color: #fff; padding: 14px 18px; font-weight: 700; font-size: 15px; }
+  .attn-loc-modal-body { padding: 14px 18px 8px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .attn-loc-scroll { overflow: auto; max-height: 46vh; border: 1px solid #e2e8f0; border-radius: 10px; }
+  .attn-loc-scroll table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .attn-loc-scroll th { position: sticky; top: 0; background: #f8fafc; text-align: left; padding: 10px 14px; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: #475569; }
+  .attn-loc-scroll td { padding: 10px 14px; border-top: 1px solid #eef2f7; }
   .attn-loc-modal-foot { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-top: 1px solid #e2e8f0; }
+  @media (max-width: 700px) {
+    .attn-datebox { width: 100%; }
+    .attn-time-input { width: 112px; }
+  }
 `
 
 /** 2026-09-29 (SECTION 159) - DEFENSIVE, FLAGGED: your screenshot's Location column showed raw
@@ -237,7 +250,7 @@ function LocationCell({ loc, owner }: { loc: string | null; owner?: string }) {
           <button type="button" className="attn-loc-more" onClick={() => { setQ(''); setOpen(true) }} title="Show all locations">+{rest} more</button>
         )}
       </span>
-      {open && (
+      {open && createPortal(
         <div className="attn-loc-backdrop" onClick={() => setOpen(false)}>
           <div className="attn-loc-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
             <div className="attn-loc-modal-head">{owner ? `${owner} - ` : ''}Locations ({codes.length})</div>
@@ -258,7 +271,8 @@ function LocationCell({ loc, owner }: { loc: string | null; owner?: string }) {
               <button type="button" className="btn btn-sm" onClick={() => setOpen(false)}>Close</button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )
@@ -306,6 +320,8 @@ export function AttendancePage() {
   const [staffLoading, setStaffLoading] = useState(false)
   const [staffError, setStaffError] = useState<string | null>(null)
   const [savingId, setSavingId] = useState<string | null>(null)
+  const [staffSearch, setStaffSearch] = useState('')            // 2026-12-14: roster search
+  const [statusFilter, setStatusFilter] = useState<string>('')   // 2026-12-14: '' = all, else Present/Absent/HalfDay/OnLeave/None
 
   const [myRows, setMyRows] = useState<MyAttendanceRow[]>([])
   const [myLoading, setMyLoading] = useState(false)
@@ -421,6 +437,7 @@ export function AttendancePage() {
   if (isManager === false) {
     return (
       <div className="card jcx">
+        <style>{ATTENDANCE_STYLES}</style>
         <h2>My Attendance</h2>
         {/* <p className="muted">
           Your own attendance only - if a day looks wrong, ask your dealer's Workshop Manager to correct it; you
@@ -478,13 +495,15 @@ export function AttendancePage() {
   // ---------------- Manager view render (unchanged flow, still loading if isManager is null) ----------------
   return (
     <div className="card jcx">
-      <h2>Attendance</h2>
-      <p className="muted">
-        {selectedDealerId ? `Marking attendance for ${selectedDealerName || 'this dealer'}.` : 'Select a dealer to mark or review attendance.'}
-      </p>
-
-      <div className="form-row" style={{ marginBottom: 16 }}>
-        <div className="field">
+      <style>{ATTENDANCE_STYLES}</style>
+      <div className="attn-head">
+        <div>
+          <h2>Attendance</h2>
+          <p className="muted" style={{ margin: 0 }}>
+            {selectedDealerId ? `Marking attendance for ${selectedDealerName || 'this dealer'}.` : 'Select a dealer to mark or review attendance.'}
+          </p>
+        </div>
+        <div className="field attn-datebox" style={{ marginBottom: 0 }}>
           <label>Date</label>
           <input type="date" value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
         </div>
@@ -548,7 +567,39 @@ export function AttendancePage() {
           {!staffLoading && !staffError && staff.length === 0 && (
             <p className="muted">No active staff found for this dealer.</p>
           )}
-          {!staffLoading && staff.length > 0 && (
+          {!staffLoading && staff.length > 0 && (() => {
+            const tally = { Present: 0, Absent: 0, HalfDay: 0, OnLeave: 0, None: 0 }
+            staff.forEach((s) => { if (s.status && s.status in tally) tally[s.status as keyof typeof tally]++; else tally.None++ })
+            const tiles: [string, string, number, string][] = [
+              ['', 'Total staff', staff.length, ''],
+              ['Present', 'Present', tally.Present, 't-present'],
+              ['Absent', 'Absent', tally.Absent, 't-absent'],
+              ['HalfDay', 'Half day', tally.HalfDay, 't-halfday'],
+              ['OnLeave', 'On leave', tally.OnLeave, 't-onleave'],
+              ['None', 'Not marked', tally.None, 't-none'],
+            ]
+            const qq = staffSearch.trim().toLowerCase()
+            const visibleStaff = staff.filter((s) => {
+              const st = s.status && s.status in tally ? s.status : 'None'
+              if (statusFilter && st !== statusFilter) return false
+              if (!qq) return true
+              return `${s.employeeName} ${s.designation ?? ''} ${s.role ?? ''} ${s.location ?? ''}`.toLowerCase().includes(qq)
+            })
+            const initials = (n: string) => n.replace(/^(mr|mrs|ms|dr)\.?\s+/i, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || '?'
+            return (
+            <>
+            <div className="attn-tiles">
+              {tiles.map(([key, label, n, cls]) => (
+                <button key={label} type="button" className={`attn-tile ${cls}${statusFilter === key ? ' active' : ''}`} onClick={() => setStatusFilter(statusFilter === key ? '' : key)}>
+                  <span className="n">{n}</span><span className="l">{label}</span>
+                </button>
+              ))}
+            </div>
+            <div className="attn-toolbar">
+              <input type="search" placeholder="Search name, designation, role or location..." value={staffSearch} onChange={(e) => setStaffSearch(e.target.value)} />
+              {(statusFilter || staffSearch) && <button type="button" className="btn btn-sm" onClick={() => { setStatusFilter(''); setStaffSearch('') }}>Clear</button>}
+              <span className="attn-count">{visibleStaff.length} of {staff.length} staff</span>
+            </div>
             <div className="attn-table-wrap">
               <table className="attn-table">
                 <thead>
@@ -563,14 +614,14 @@ export function AttendancePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {staff.map((s) => (
+                  {visibleStaff.map((s) => (
                     <tr key={s.employeeId}>
-                      <td>{s.employeeName}</td>
+                      <td><div className="attn-person"><span className="attn-avatar">{initials(s.employeeName)}</span>{s.employeeName}</div></td>
                       {/* 2026-10-05: Designation column - see this file's own Designation doc
                          comment. "-" (not the role) when the roster response has none. */}
-                      <td>{s.designation && s.designation.trim() ? s.designation : <span className="muted">-</span>}</td>
-                      <td className="muted">{s.role}</td>
-                      <td className="muted">{formatLocation(s.location, s.employeeName)}</td>
+                      <td>{s.designation && s.designation.trim() ? <span className="attn-pill desig">{s.designation}</span> : <span className="muted">-</span>}</td>
+                      <td><span className="attn-pill role">{s.role}</span></td>
+                      <td>{formatLocation(s.location, s.employeeName)}</td>
                       {/* 2026-09-29 (SECTION 159, "make attractive and small table ... this much
                          big dont show"): the 4 separate wrapping status buttons this used to be
                          were the main cause of the oversized rows in your screenshot - once the
@@ -616,10 +667,15 @@ export function AttendancePage() {
                       </td>
                     </tr>
                   ))}
+                  {visibleStaff.length === 0 && (
+                    <tr><td colSpan={7} className="muted" style={{ textAlign: 'center', padding: 24 }}>No staff match this filter.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
-          )}
+            </>
+            )
+          })()}
         </>
       )}
     </div>

@@ -483,6 +483,8 @@ export interface DocLine {
   docSubType: string | null
   partyName: string | null
   jobCardNo: string | null
+  /** 2026-12-16: the job card's created time (UTC from the API; shown in IST). */
+  jobCardCreatedAt?: string | null
   regNo: string | null
   chassisNo: string | null
   model: string | null
@@ -529,21 +531,21 @@ export interface DocLineList {
 const n2 = (v: number | null | undefined): number | string => (v === null || v === undefined ? '' : Math.round(v * 100) / 100)
 const dashed = (v: string | null | undefined): string => (v && v.trim() ? v : '-')
 
-const DOC_HEAD_MT = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Transfer No', 'Date', 'Type', 'Status', 'Party', 'Job Card No', 'Reg No', 'Chassis No', 'Model', 'Line', 'Item Type',
+const DOC_HEAD_MT = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Transfer No', 'Date', 'Type', 'Status', 'Party', 'Job Card No', 'Job Card Created (IST)', 'Reg No', 'Chassis No', 'Model', 'Line', 'Item Type',
   'Item Code', 'Description', 'HSN', 'Issue Type', 'Qty', 'MRP', 'Rate', 'Amount', 'Serial No', 'Technician', 'Transfer Total', 'Created By', 'Created (IST)', 'Remarks']
-const DOC_HEAD_RB = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Bill No', 'Date', 'Bill Type', 'Status', 'Party', 'Job Card No', 'Reg No', 'Chassis No', 'Model', 'Line', 'Item Type',
+const DOC_HEAD_RB = ['Sr', 'Dealer', 'Dealer Code', 'Work Location', 'Bill No', 'Date', 'Bill Type', 'Status', 'Party', 'Job Card No', 'Job Card Created (IST)', 'Reg No', 'Chassis No', 'Model', 'Line', 'Item Type',
   'Item Code', 'Description', 'HSN', 'Issue Type', 'Qty', 'Rate', 'Discount Type', 'Discount', 'Taxable', 'CGST %', 'SGST %', 'IGST %', 'CGST Amt', 'SGST Amt', 'IGST Amt', 'Line Total',
   'Bill Discount', 'Bill Total', 'Insurance Company', 'Created By', 'Created (IST)', 'Remarks']
-const DOC_WIDTHS_MT = [6, 38, 12, 40, 22, 12, 10, 12, 30, 24, 14, 22, 26, 6, 9, 16, 40, 12, 12, 8, 10, 10, 12, 16, 20, 14, 22, 18, 30]
-const DOC_WIDTHS_RB = [6, 38, 12, 40, 24, 12, 14, 12, 30, 24, 14, 22, 26, 6, 9, 16, 40, 12, 12, 8, 10, 12, 10, 11, 8, 8, 8, 11, 11, 11, 12, 12, 12, 30, 22, 18, 30]
+const DOC_WIDTHS_MT = [6, 38, 12, 40, 22, 12, 10, 12, 30, 24, 18, 14, 22, 26, 6, 9, 16, 40, 12, 12, 8, 10, 10, 12, 16, 20, 14, 22, 18, 30]
+const DOC_WIDTHS_RB = [6, 38, 12, 40, 24, 12, 14, 12, 30, 24, 18, 14, 22, 26, 6, 9, 16, 40, 12, 12, 8, 10, 12, 10, 11, 8, 8, 8, 11, 11, 11, 12, 12, 12, 30, 22, 18, 30]
 
 const docLineRows = (l: DocLineList, limit?: number): (string | number)[][] =>
   (limit ? l.lines.slice(0, limit) : l.lines).map((x, i) => l.kind === 'repairBills'
-    ? [i + 1, x.dealerName, dashed(x.dealerCode), dashed(x.location), x.docNumber, fmtDateOnly(x.docDate), dashed(x.docSubType), x.docStatus, dashed(x.partyName), dashed(x.jobCardNo), dashed(x.regNo),
+    ? [i + 1, x.dealerName, dashed(x.dealerCode), dashed(x.location), x.docNumber, fmtDateOnly(x.docDate), dashed(x.docSubType), x.docStatus, dashed(x.partyName), dashed(x.jobCardNo), x.jobCardCreatedAt ? fmtDateTime(x.jobCardCreatedAt) : '-', dashed(x.regNo),
       dashed(x.chassisNo), dashed(x.model), x.lineNo, x.itemType, x.itemCode, x.itemDescription, dashed(x.hsn), dashed(x.issueType), n2(x.qty), n2(x.rate), dashed(x.discountType), n2(x.discountValue),
       n2(x.taxable), n2(x.cgstPct), n2(x.sgstPct), n2(x.igstPct), n2(x.cgstAmt), n2(x.sgstAmt), n2(x.igstAmt), n2(x.lineTotal), n2(x.billDiscount), n2(x.docTotal), dashed(x.insuranceCompany),
       dashed(x.createdBy), fmtDateTime(x.createdAt), dashed(x.remarks)]
-    : [i + 1, x.dealerName, dashed(x.dealerCode), dashed(x.location), x.docNumber, fmtDateOnly(x.docDate), dashed(x.docSubType), x.docStatus, dashed(x.partyName), dashed(x.jobCardNo), dashed(x.regNo),
+    : [i + 1, x.dealerName, dashed(x.dealerCode), dashed(x.location), x.docNumber, fmtDateOnly(x.docDate), dashed(x.docSubType), x.docStatus, dashed(x.partyName), dashed(x.jobCardNo), x.jobCardCreatedAt ? fmtDateTime(x.jobCardCreatedAt) : '-', dashed(x.regNo),
       dashed(x.chassisNo), dashed(x.model), x.lineNo, x.itemType, x.itemCode, x.itemDescription, dashed(x.hsn), dashed(x.issueType), n2(x.qty), n2(x.mrp), n2(x.rate), n2(x.lineTotal),
       dashed(x.serialNo), dashed(x.technician), n2(x.docTotal), dashed(x.createdBy), fmtDateTime(x.createdAt), dashed(x.remarks)])
 
@@ -603,7 +605,7 @@ function rbItemSummaryRows(l: DocLineList): (string | number)[][] {
 }
 const RB_ITEM_SUMMARY_HEAD = ['Sr', 'Dealer', 'Work Location', 'Item Type', 'Item Code', 'Description', 'HSN', 'Qty', 'Taxable', 'Total', 'No. of Invoices']
 
-/** Excel: "Line Items" (one row per part / labour line), "Documents" (one row per document) and a summary sheet for stock / billing reconciliation. */
+/** Excel: ONE sheet, "Line Items" (one row per part / labour line, with the Job Card No and its created date). */
 export function exportDocLinesExcel(l: DocLineList, label: string): void {
   const isRb = l.kind === 'repairBills'
   const wb = XLSX.utils.book_new()
@@ -619,9 +621,7 @@ export function exportDocLinesExcel(l: DocLineList, label: string): void {
     isRb ? DOC_HEAD_RB : DOC_HEAD_MT,
     ...docLineRows(l),
   ], isRb ? DOC_WIDTHS_RB : DOC_WIDTHS_MT)
-  addSheet(wb, 'Documents', [DOC_SUMMARY_HEAD, ...docSummaryRows(l)], [6, 38, 40, 24, 12, 14, 12, 30, 24, 14, 22, 10, 10, 12, 14, 22])
-  if (isRb) addSheet(wb, 'Item Summary (Invoiced)', [RB_ITEM_SUMMARY_HEAD, ...rbItemSummaryRows(l)], [6, 38, 40, 10, 16, 40, 12, 10, 12, 12, 14])
-  else addSheet(wb, 'Part Summary', [MT_PART_SUMMARY_HEAD, ...mtPartSummaryRows(l)], [6, 38, 40, 16, 40, 12, 12, 12, 12, 14, 16])
+  // 2026-12-16 ("unwanted worksheet not add in excel, only main excel file is ok"): the extra Documents / Summary sheets are no longer written - only the main Line Items sheet.
   XLSX.writeFile(wb, `${safeFile(label) || 'Report'}_ItemLines_${stamp(l.generatedAt)}.xlsx`)
 }
 
@@ -636,8 +636,8 @@ export function exportDocLinesPdf(l: DocLineList, label: string): void {
   }
   const isRb = l.kind === 'repairBills'
   const head = isRb ? DOC_HEAD_RB : DOC_HEAD_MT
-  // Dealer, Work Location, Doc No, Date, Status, Job Card No, Item Code, Description, Qty, Rate, Line total
-  const keep = isRb ? [1, 3, 4, 5, 7, 9, 15, 16, 19, 20, 30] : [1, 3, 4, 5, 7, 9, 15, 16, 19, 21, 22]
+  // Dealer, Work Location, Doc No, Date, Status, Job Card No, Job Card Created, Item Code, Description, Qty, Rate, Line total
+  const keep = isRb ? [1, 3, 4, 5, 7, 9, 10, 16, 17, 20, 21, 31] : [1, 3, 4, 5, 7, 9, 10, 16, 17, 20, 22, 23]
   autoTable(doc, {
     ...tableBase, startY: 38, styles: { fontSize: 7, cellPadding: 1.4 },
     head: [keep.map((i) => head[i])],

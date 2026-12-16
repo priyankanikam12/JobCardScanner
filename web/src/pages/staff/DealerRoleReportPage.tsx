@@ -317,7 +317,7 @@ export function DealerRoleReportPage() {
         // document behind the card, for the dealer drilled into (or the dealers listed), same period as the card.
         setDownloading(true)
         const { data } = await staffApi.get<DocLineList>('/api/dashboard/dealer-stage-report/doc-lines', {
-          params: { kind: isRbKey(status) ? 'repairBills' : status, billStatus: billStatusOf(status), dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, dealerIds: dealerId || (showAll ? undefined : dealers.map((d) => d.id).join(',')) },
+          params: { kind: isRbKey(status) ? 'repairBills' : status, billStatus: billStatusOf(status), locationCodes: locationCodes.join(',') || undefined, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined, dealerIds: dealerId || (showAll ? undefined : dealers.map((d) => d.id).join(',')) },
         })
         if (data.lines.length === 0) { window.alert('There are no documents for this card and period.'); return }
         if (kind === 'excel') exportDocLinesExcel(data, summaryLabel(status)); else exportDocLinesPdf(data, summaryLabel(status))

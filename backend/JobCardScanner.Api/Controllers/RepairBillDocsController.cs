@@ -388,6 +388,24 @@ public class RepairBillDocsController : ControllerBase
     /// model/part) silently leaves both fields null, same as any bill saved before this feature
     /// existed.
     /// </summary>
+    /// <summary>2026-12-16: today's date in IST (UTC+05:30). DateTime.UtcNow's date is still "yesterday" for the first 5.5 hours of every Indian day.</summary>
+    private static DateOnly IstToday() => DateOnly.FromDateTime(DateTime.UtcNow.AddHours(5.5));
+
+    /// <summary>
+    /// 2026-12-16: a Repair Bill's date must not be earlier than the day its job card was created (IST). Any later date is fine (today, tomorrow, ...). No job card = no rule.
+    /// Returns the message to show, or null when the date is acceptable.
+    /// </summary>
+    private async Task<string?> ValidateBillDateAsync(Guid? jobCardId, DateOnly billDate)
+    {
+        if (jobCardId is null) return null;
+        var created = await _db.JobCards.AsNoTracking().Where(j => j.Id == jobCardId.Value).Select(j => (DateTime?)j.CreatedAt).FirstOrDefaultAsync();
+        if (created is null) return null;
+        var jobDate = DateOnly.FromDateTime(created.Value.AddHours(5.5));
+        return billDate < jobDate
+            ? $"Bill Date {billDate:dd/MM/yyyy} is before the Job Card created date {jobDate:dd/MM/yyyy}. A Repair Bill can be dated the job card's date or any later date."
+            : null;
+    }
+
     [HttpPost]
     public async Task<IActionResult> Create(CreateRepairBillRequest req)
     {
@@ -400,6 +418,12 @@ public class RepairBillDocsController : ControllerBase
 
         var dealer = await _db.Dealers.AsNoTracking().FirstOrDefaultAsync(d => d.Id == dealerId);
         if (dealer is null) return BadRequest(new { message = "Dealer not found for the signed-in user." });
+
+        // 2026-12-16 ("job card created today but the Repair Bill date showed yesterday"): the default bill date is TODAY IN IST (not the UTC date, which is still yesterday before 05:30 IST),
+        // and a bill can never be dated before its job card was created. Checked BEFORE a bill number is taken, so a refused save leaves no gap in the series.
+        var billDate = req.BillDate ?? IstToday();
+        var billDateError = await ValidateBillDateAsync(req.JobCardId, billDate);
+        if (billDateError is not null) return BadRequest(new { message = billDateError });
 
         var bill = new RepairBillDoc
         {
@@ -424,7 +448,7 @@ public class RepairBillDocsController : ControllerBase
             ZeroDepreciation = req.ZeroDepreciation,
             TotalDiscount = req.TotalDiscount,
             AmountReceived = req.AmountReceived,
-            BillDate = req.BillDate ?? DateOnly.FromDateTime(DateTime.UtcNow),
+            BillDate = billDate,
             CreatedById = _currentUser.UserId,
             Status = RepairBillDocStatus.Performa,
         };
@@ -482,6 +506,10 @@ public class RepairBillDocsController : ControllerBase
 
         var dealer = await _db.Dealers.AsNoTracking().FirstOrDefaultAsync(d => d.Id == dealerId);
         if (dealer is null) return BadRequest(new { message = "Dealer not found for the signed-in user." });
+
+        // 2026-12-16: same rule as Create - the bill date may not be before the job card's created date (checked before any stock is touched).
+        var billDateError = await ValidateBillDateAsync(req.JobCardId, req.BillDate ?? bill.BillDate);
+        if (billDateError is not null) return BadRequest(new { message = billDateError });
 
         // Restore PartUploads stock committed by the OLD items (see Delete's own identical
         // restore) BEFORE BuildAndAttachItemsAsync decrements stock again for the new items -

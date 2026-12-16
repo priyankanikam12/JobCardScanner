@@ -582,7 +582,7 @@ public class JobCardsController : ControllerBase
         {
             j.Id,
             j.JobCardNumber,
-            JobDate = DateOnly.FromDateTime(j.CreatedAt),
+            JobDate = DateOnly.FromDateTime(j.CreatedAt.AddHours(5.5)),   // 2026-12-16: the job card's IST date (CreatedAt is UTC) - the Repair Bill screen uses it as the earliest allowed Bill Date
             Location = j.BaplServiceLocation,
             LocationCode = j.BaplServiceLocationCode,
             // Now includes job cards that never synced to DMS (see the widened Search() doc
