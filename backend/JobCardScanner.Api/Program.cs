@@ -332,6 +332,8 @@ builder.Services.AddHostedService<DealerLocationSyncHostedService>();
 // 2026-12-14: DMS -> Zoho Books location push. OFF by default (ZohoLocationSync:Enabled) and a dry run by default (ZohoLocationSync:DryRun) - see Services/Zoho/ZohoLocationSyncHostedService.cs. Needs sql/2026-12-14_zoho_location_sync.sql.
 builder.Services.AddScoped<IZohoLocationSyncService, ZohoLocationSyncService>();
 builder.Services.AddHostedService<ZohoLocationSyncHostedService>();
+// 2026-12-16: automatic Zoho invoice push when a Repair Bill becomes Billed (job card Closed). OFF by default (ZohoInvoiceAutoPush:Enabled) and a dry run by default (ZohoInvoiceAutoPush:DryRun) - see Services/Zoho/ZohoInvoiceAutoPushHostedService.cs.
+builder.Services.AddHostedService<ZohoInvoiceAutoPushHostedService>();
 
 
 builder.Services.AddControllers(o => o.Filters.Add<ActionAccessFilter>()).AddJsonOptions(o =>   // 2026-12-14: Action access (Menu Access page) - server side check, see Services/ActionAccessFilter.cs

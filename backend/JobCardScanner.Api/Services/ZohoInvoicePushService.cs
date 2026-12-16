@@ -34,7 +34,7 @@ public sealed class ZohoInvoicePushService
     public static bool Enabled(IConfiguration c) => c.GetValue("ZohoInvoicePush:Enabled", false);
 
     /// <summary>Billed bills not yet Sent, in date order. billNumber = just that bill (exact match).</summary>
-    public async Task<List<BillRow>> LoadBillsAsync(string? billNumber, CancellationToken ct)
+    public async Task<List<BillRow>> LoadBillsAsync(string? billNumber, CancellationToken ct, DateOnly? fromBillDate = null, int skipFailedMinutes = 0)
     {
         var sql = @"SELECT r.Id, r.BillNumber, CAST(r.BillDate AS DATETIME2) AS BillDate, j.JobCardNumber, r.Status, r.Remarks, r.TotalAmount, d.BaplDmsDealerCode AS DealerCode, j.BaplServiceLocationCode AS SubLocation, j.CreatedAt, k.CanonicalCustomerId
 FROM dbo.RepairBillDocs r
@@ -44,8 +44,12 @@ JOIN dbo.Customers c ON c.Id = j.CustomerId
 LEFT JOIN dbo.ZohoCustomerKeys k ON k.CustomerKey = UPPER(LTRIM(RTRIM(c.Name))) + N'|' + LTRIM(RTRIM(ISNULL(c.Mobile, N'')))
 WHERE r.IsDeleted = 0 AND r.Status = 'Billed'
   AND NOT EXISTS (SELECT 1 FROM dbo.ZohoInvoicePush p WHERE p.BillId = r.Id AND p.Status = 'Sent')
-  AND (@bn IS NULL OR r.BillNumber = @bn)";
-        var rows = await _db.Database.SqlQueryRaw<BillRow>(sql, new Microsoft.Data.SqlClient.SqlParameter("@bn", (object?)billNumber ?? DBNull.Value)).ToListAsync(ct);
+  AND (@bn IS NULL OR r.BillNumber = @bn)
+  AND (@from IS NULL OR r.BillDate >= @from)   /* 2026-12-16 auto push: never reach back before the go-live date */
+  AND (@sf = 0 OR NOT EXISTS (SELECT 1 FROM dbo.ZohoInvoicePush f WHERE f.BillId = r.Id AND f.Status = 'Failed' AND f.UpdatedAt > DATEADD(MINUTE, -@sf, SYSUTCDATETIME())))   /* a bill that failed a check is not retried every minute */";
+        var rows = await _db.Database.SqlQueryRaw<BillRow>(sql, new Microsoft.Data.SqlClient.SqlParameter("@bn", (object?)billNumber ?? DBNull.Value),
+            new Microsoft.Data.SqlClient.SqlParameter("@from", System.Data.SqlDbType.Date) { Value = fromBillDate is null ? DBNull.Value : fromBillDate.Value.ToDateTime(TimeOnly.MinValue) },
+            new Microsoft.Data.SqlClient.SqlParameter("@sf", skipFailedMinutes)).ToListAsync(ct);
         return ZohoInvoiceBuilder.InDateOrder(rows, b => DateOnly.FromDateTime(b.BillDate), b => b.CreatedAt, _ => 0);
     }
 
@@ -76,14 +80,25 @@ FROM dbo.RepairBillDocItems WHERE RepairBillDocId = @b", new Microsoft.Data.SqlC
     }
 
     /// <summary>Dry run or live push of the selected bills. A live push stops at the first retryable Zoho failure (outage, rate limit, auth).</summary>
-    public async Task<List<ZohoInvoiceOutcome>> RunAsync(string? billNumber, bool dryRun, int max, CancellationToken ct)
+    /// <summary>2026-12-16: one live push at a time across the manual endpoint and the automatic push (two runs could otherwise send the same bill twice). Dry runs are not locked.</summary>
+    public static readonly SemaphoreSlim LiveRunLock = new(1, 1);
+
+    public async Task<List<ZohoInvoiceOutcome>> RunAsync(string? billNumber, bool dryRun, int max, CancellationToken ct, DateOnly? fromBillDate = null, int skipFailedMinutes = 0)
+    {
+        if (dryRun) return await RunCoreAsync(billNumber, dryRun, max, ct, fromBillDate, skipFailedMinutes);
+        await LiveRunLock.WaitAsync(ct);
+        try { return await RunCoreAsync(billNumber, dryRun, max, ct, fromBillDate, skipFailedMinutes); }
+        finally { LiveRunLock.Release(); }
+    }
+
+    private async Task<List<ZohoInvoiceOutcome>> RunCoreAsync(string? billNumber, bool dryRun, int max, CancellationToken ct, DateOnly? fromBillDate, int skipFailedMinutes)
     {
         var results = new List<ZohoInvoiceOutcome>();
         var client = _client;
         var createCust = _cfg.GetValue("ZohoInvoicePush:CreateCustomers", false);
         var locations = await LoadLocationMapAsync(ct);
         var itemCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var bills = await LoadBillsAsync(billNumber, ct);
+        var bills = await LoadBillsAsync(billNumber, ct, fromBillDate, skipFailedMinutes);
         if (bills.Count == 0) { results.Add(new(billNumber ?? "-", "Nothing", "No Billed bill waiting (not found, not Billed, deleted, or already Sent).", 0)); return results; }
 
         foreach (var b in bills.Take(Math.Max(1, max)))

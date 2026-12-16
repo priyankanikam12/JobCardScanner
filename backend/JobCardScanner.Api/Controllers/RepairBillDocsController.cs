@@ -954,6 +954,8 @@ public class RepairBillDocsController : ControllerBase
 
         await _db.SaveChangesAsync();
         await _audit.LogAsync("RepairBillDoc.StatusChange", "RepairBillDoc", bill.Id.ToString(), new { bill.Status });
+        // 2026-12-16: a bill that just became Billed (= the job card is now Closed) wakes the automatic Zoho invoice push (does nothing unless ZohoInvoiceAutoPush:Enabled).
+        if (bill.Status == RepairBillDocStatus.Billed) JobCardScanner.Api.Services.Zoho.ZohoInvoiceAutoPushHostedService.Nudge();
         return Ok(ToRow(bill));
     }
 
