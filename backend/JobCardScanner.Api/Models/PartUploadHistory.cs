@@ -8,6 +8,7 @@ namespace JobCardScanner.Api.Models;
 /// an Excel upload, the Edit button, Delete, and the Material Transfer that issues / returns the part. Keyed by Dealer + Location + Part No (not by the PartUploads row id), so the history
 /// survives a Delete and re-upload of the same part. Written in the SAME SaveChanges as the stock change itself (see Services/PartStockHistory.cs). Created by
 /// sql/2026-12-03_part_upload_history.sql. History starts from the day this was deployed - earlier changes were never recorded.
+/// 2026-12-17: BgInvoiceDate added (date the BG invoice was issued, picked on the BG Spare Parts inward form).
 /// </summary>
 public class PartUploadHistory
 {
@@ -24,4 +25,11 @@ public class PartUploadHistory
     [MaxLength(120)] public string? ChangedBy { get; set; }
     /// <summary>The Excel file name, or the Material Transfer number.</summary>
     [MaxLength(255)] public string? Reference { get; set; }
+
+    [MaxLength(60)] public string? BgInvoiceNo { get; set; }
+    /// <summary>Date on the BG invoice (date only, no time). NULL for older rows and for non-BG changes.</summary>
+    [Column(TypeName = "date")] public DateOnly? BgInvoiceDate { get; set; }
+    public DateTime? InwardedAt { get; set; }
+    [MaxLength(255)] public string? BgInvoiceProofFileName { get; set; }
+    [MaxLength(500)] public string? BgInvoiceProofUrl { get; set; }
 }

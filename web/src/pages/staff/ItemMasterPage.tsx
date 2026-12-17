@@ -27,6 +27,9 @@ import './BillPages.css'
  * baplfinal with the "Sync from BAPL" button below (CorporateAdmin / SystemAdmin only - it replaces the
  * catalogue every dealer searches) and the line under the title says when that last happened. An empty
  * table / a table that hasn't been created yet is reported in plain words instead of an empty grid.
+ *
+ * 2026-12-17: "+ Add Internal Item" (SystemAdmin only) opens a form with the C_ItemMaster fields and saves the
+ * item to the internal table (POST /api/item-master/internal), which a BAPL sync never overwrites.
  */
 
 interface SyncAdded { itemCode: string; itemName?: string | null; dlrPrice?: string | null; status?: string | null }
@@ -62,10 +65,18 @@ const isDiscontinued = (it: BaplItemMaster) => /^(A2|B8)/i.test((it.itemName ?? 
 const statusOf = (it: BaplItemMaster): Exclude<StatusFilter, ''> =>
   it.status === 'N' ? 'Inactive' : isDiscontinued(it) ? 'Discontinued' : 'Active'
 
+/** The "Add Internal Item" form - every field is a string while typing and converted on submit. */
+const emptyForm = {
+  itemCode: '', itemName: '', displayName: '', hsnCode: '',
+  dlrPrice: '', sgst: '', cgst: '', igst: '',
+  itemType: 'Internal', status: 'Y',
+}
+
 export function ItemMasterPage() {
   const { hasRole } = useStaffAuth()
   const { can } = useActionAccess('item-master')   // 2026-12-14: Menu Access -> Action access
   const canSync = hasRole('CorporateAdmin', 'SystemAdmin')
+  const canAddInternal = hasRole('SystemAdmin')
 
   const [q, setQ] = useState('')
   const [items, setItems] = useState<BaplItemMaster[]>([])
@@ -76,6 +87,14 @@ export function ItemMasterPage() {
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
+
+  // 2026-12-17: Add Internal Item form
+  const [addingInternal, setAddingInternal] = useState(false)
+  const [internalMsg, setInternalMsg] = useState<string | null>(null)
+  const [showInternalForm, setShowInternalForm] = useState(false)
+  const [form, setForm] = useState(emptyForm)
+  const setF = (k: keyof typeof emptyForm, v: string) => setForm((p) => ({ ...p, [k]: v }))
+
   // 2026-12-05: what the last sync added / changed
   const [diff, setDiff] = useState<SyncDiff | null>(null)
   const [diffTab, setDiffTab] = useState<'added' | 'changed'>('added')
@@ -128,6 +147,41 @@ export function ItemMasterPage() {
       .finally(() => setSyncing(false))
   }
 
+  const addInternal = () => {
+    const num = (s: string) => (s.trim() === '' ? 0 : Number(s))
+    if (!form.itemCode.trim() || !form.itemName.trim()) {
+      setInternalMsg('Item Code and Item Name are required.')
+      return
+    }
+    const dlrPrice = num(form.dlrPrice), sgst = num(form.sgst), cgst = num(form.cgst), igst = num(form.igst)
+    if ([dlrPrice, sgst, cgst, igst].some((n) => Number.isNaN(n))) {
+      setInternalMsg('Dealer Price and GST % must be numbers.')
+      return
+    }
+
+    setAddingInternal(true)
+    setInternalMsg(null)
+    staffApi
+      .post<{ itemCode: string; itemName: string }>('/api/item-master/internal', {
+        itemCode: form.itemCode.trim(),
+        itemName: form.itemName.trim(),
+        displayName: form.displayName.trim() || null,
+        hsnCode: form.hsnCode.trim() || null,
+        dlrPrice, sgst, cgst, igst,
+        itemType: form.itemType.trim() || 'Internal',
+        status: form.status,
+      })
+      .then((r) => {
+        setInternalMsg(`Internal item added: ${r.data.itemCode}`)
+        setForm(emptyForm)
+        setShowInternalForm(false)
+        search()
+        loadStatus()
+      })
+      .catch((err) => setInternalMsg(err?.response?.data?.message ?? 'Could not add internal item.'))
+      .finally(() => setAddingInternal(false))
+  }
+
   // 2026-10-06 ("Item Code, Item Name, Status add filtering"): column filters applied in the browser to the list the server already
   // returned (the whole catalogue for the user's role, loaded once) - instant, no extra request. They combine with each other
   // (all must match) and sit on top of the server-side "Search catalog" box above. Code / Name are "contains", case-insensitive.
@@ -162,28 +216,12 @@ export function ItemMasterPage() {
   return (
     <div className="jcx">
       <h2>Item Master</h2>
-      {/* <p className="muted">
-        BAPL's item catalog (C_ItemMaster, baplfinal) - Dealer Price and per-item GST% (SGST/CGST/
-        IGST), same source Material Transfer Bill and Repair Bill now use to auto-calculate Rate,
-        MRP and tax when you pick a part. Read-only - this app never writes to baplfinal.
-      </p> */}
 
       <p className="muted" style={{ marginTop: 0, marginBottom: 4 }}>
         {status === null ? 'Checking when the catalogue was last synced…'
           : !status.tableExists ? 'The Item Master table has not been created yet.'
-          : status.rows === 0 ? ''
-          : ``}
+          : ''}
       </p>
-      {/* 2026-10-06: who sees which items - CorporateAdmin / SystemAdmin see every spare part that was synced (ProductMainGroupId = 2),
-         including deactivated and discontinued (A2 / B8) ones; every other role sees only active (Status Y or NULL) parts that do
-         not start with A2 / B8. The filter is applied by the server (LocalItemMasterService.SearchAsync). */}
-      {status !== null && status.rows > 0 && (
-        <p className="muted" style={{ marginTop: 0 }}>
-          {canSync
-            ? ''
-            : ''}
-        </p>
-      )}
 
       <div className="card">
         <div className="form-row">
@@ -225,7 +263,73 @@ export function ItemMasterPage() {
               {syncing ? 'Syncing…' : '⟳ Sync from BAPL'}
             </button>
           )}
+          {canAddInternal && (
+            <button className="btn" onClick={() => { setShowInternalForm((v) => !v); setInternalMsg(null) }}>
+              {showInternalForm ? '✕ Close' : '+ Add Internal Item'}
+            </button>
+          )}
         </div>
+
+        {canAddInternal && showInternalForm && (
+          <div style={{ margin: '10px 0', padding: 12, border: '1px solid #e5e7eb', borderRadius: 12, background: '#fafafa' }}>
+            <div style={{ fontWeight: 600, marginBottom: 8 }}>New internal item</div>
+            <div className="form-row">
+              <div className="field">
+                <label>Item Code *</label>
+                <input value={form.itemCode} onChange={(e) => setF('itemCode', e.target.value)} maxLength={60} placeholder="e.g. INT-0001" />
+              </div>
+              <div className="field">
+                <label>Item Name *</label>
+                <input value={form.itemName} onChange={(e) => setF('itemName', e.target.value)} maxLength={300} />
+              </div>
+              <div className="field">
+                <label>Display Name</label>
+                <input value={form.displayName} onChange={(e) => setF('displayName', e.target.value)} maxLength={300} placeholder="Defaults to Item Name" />
+              </div>
+            </div>
+            <div className="form-row">
+              <div className="field">
+                <label>HSN Code</label>
+                <input value={form.hsnCode} onChange={(e) => setF('hsnCode', e.target.value)} maxLength={30} />
+              </div>
+              <div className="field">
+                <label>Dealer Price</label>
+                <input type="number" min="0" step="0.01" value={form.dlrPrice} onChange={(e) => setF('dlrPrice', e.target.value)} placeholder="0.00" />
+              </div>
+              <div className="field">
+                <label>Type</label>
+                <input value={form.itemType} onChange={(e) => setF('itemType', e.target.value)} maxLength={100} />
+              </div>
+              <div className="field">
+                <label>Status</label>
+                <select value={form.status} onChange={(e) => setF('status', e.target.value)}>
+                  <option value="Y">Active</option>
+                  <option value="N">Inactive</option>
+                </select>
+              </div>
+            </div>
+            <div className="form-row">
+              <div className="field">
+                <label>SGST %</label>
+                <input type="number" min="0" max="100" step="0.01" value={form.sgst} onChange={(e) => setF('sgst', e.target.value)} placeholder="0" />
+              </div>
+              <div className="field">
+                <label>CGST %</label>
+                <input type="number" min="0" max="100" step="0.01" value={form.cgst} onChange={(e) => setF('cgst', e.target.value)} placeholder="0" />
+              </div>
+              <div className="field">
+                <label>IGST %</label>
+                <input type="number" min="0" max="100" step="0.01" value={form.igst} onChange={(e) => setF('igst', e.target.value)} placeholder="0" />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-primary" onClick={addInternal} disabled={addingInternal}>{addingInternal ? 'Adding…' : 'Add Item'}</button>
+              <button className="btn" onClick={() => setForm(emptyForm)} disabled={addingInternal}>Reset</button>
+            </div>
+          </div>
+        )}
+
+        {internalMsg && <p className="muted" style={{ color: internalMsg.startsWith('Internal item added') ? '#15803d' : '#b91c1c' }}>{internalMsg}</p>}
         {syncing && <p className="muted">Copying the catalogue from BAPL - this can take up to a minute. Please keep this page open.</p>}
         {syncMsg && <p className="muted" style={{ color: '#15803d' }}>{syncMsg}</p>}
         {syncError && <p className="muted" style={{ color: '#b91c1c' }}>{syncError}</p>}

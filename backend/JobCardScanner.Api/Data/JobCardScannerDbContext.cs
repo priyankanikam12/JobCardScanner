@@ -8,6 +8,7 @@ public class JobCardScannerDbContext : DbContext
     public JobCardScannerDbContext(DbContextOptions<JobCardScannerDbContext> options) : base(options) { }
 
     public DbSet<Dealer> Dealers => Set<Dealer>();
+    public DbSet<InternalItemMaster> InternalItemMasters => Set<InternalItemMaster>();
     public DbSet<User> Users => Set<User>();
     /// <summary>2026-09-24 - the new "Technician Employee" master list (login-less, see
     /// Technician.cs's own doc comment) - deliberately its own table, not a User row.</summary>
@@ -104,6 +105,12 @@ public class JobCardScannerDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder b)
     {
         base.OnModelCreating(b);
+
+        b.Entity<InternalItemMaster>(e =>
+        {
+            e.ToTable("InternalItemMasters");
+            e.HasIndex(x => x.ItemCode).IsUnique();
+        });
 
         // ---------------------------------------------------------------
         // Global default: every FK is non-cascading unless explicitly

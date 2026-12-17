@@ -274,6 +274,17 @@ public class LocalItemMasterService : ILocalItemMasterService
               AND (m.[Status] IS NULL OR LTRIM(RTRIM(m.[Status])) = 'Y')
               AND NOT (LTRIM(ISNULL(m.[ItemName], '')) LIKE 'A2%' OR LTRIM(ISNULL(m.[ItemName], '')) LIKE 'B8%')";
 
+        var internalExists = await _db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN OBJECT_ID(N'dbo.InternalItemMasters', N'U') IS NULL THEN 0 ELSE 1 END AS [Value]")
+            .SingleAsync(ct);
+        var internalUnion = internalExists == 1
+            ? @" UNION ALL
+                 SELECT i.[ItemCode], i.[ItemName], i.[DisplayName], i.[HsnCode] AS [HSNCode],
+                        i.[DlrPrice] AS [Dlr_Price], i.[Sgst] AS [SGST], i.[Cgst] AS [CGST], i.[Igst] AS [IGST],
+                        i.[ItemType] AS [Item_Type], i.[Status], 2 AS [ProductMainGroupId]
+                 FROM [dbo].[InternalItemMasters] i"
+            : "";
+
         var sql = $@"
             SELECT {top}
                 m.[ItemCode]                                       AS ItemCode,
@@ -286,7 +297,11 @@ public class LocalItemMasterService : ILocalItemMasterService
                 m.[IGST]                                           AS Igst,
                 m.[Item_Type]                                      AS ItemType,
                 m.[Status]                                         AS Status
-            FROM [dbo].[C_ItemMaster] m
+            FROM (
+                SELECT [ItemCode],[ItemName],[DisplayName],[HSNCode],[Dlr_Price],[SGST],[CGST],[IGST],[Item_Type],[Status],[ProductMainGroupId]
+                FROM [dbo].[C_ItemMaster]
+                {internalUnion}
+            ) m
             WHERE m.[ProductMainGroupId] = @grp{wordClause}{roleClause}
             ORDER BY m.[ItemName], m.[ItemCode]"; // same order the page always had (BaplDealerService.SearchItemMasterAsync: ORDER BY ItemName)
 

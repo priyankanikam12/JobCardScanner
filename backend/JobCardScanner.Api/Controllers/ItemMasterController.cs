@@ -1,8 +1,10 @@
 using JobCardScanner.Api.Auth;
 using JobCardScanner.Api.Data;
+using JobCardScanner.Api.Models;
 using JobCardScanner.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace JobCardScanner.Api.Controllers;
 
@@ -30,6 +32,8 @@ namespace JobCardScanner.Api.Controllers;
 /// behave the same. by-codes below is deliberately NOT filtered: it only prices lines that are already on a bill.
 /// GET /api/item-master/by-codes (Material Transfer / Repair Bill pricing) reads the local copy first and falls
 /// back to baplfinal (IBaplDealerService) only until the first sync has run.
+/// 2026-12-17: POST /api/item-master/internal (SystemAdmin only) adds an internal part typed in by the admin to
+/// dbo.InternalItemMasters, which is independent of the BAPL sync (the table is created by a SQL script, not here).
 /// </summary>
 [ApiController]
 [Route("api/item-master")]
@@ -41,16 +45,18 @@ public class ItemMasterController : ControllerBase
     private readonly IPartUploadService _partUploads;
     private readonly ICurrentUserService _currentUser;
     private readonly ILogger<ItemMasterController> _logger;
+    private readonly JobCardScannerDbContext _db;
 
     public ItemMasterController(
         IBaplDealerService baplDealer, ILocalItemMasterService localItemMaster, IPartUploadService partUploads,
-        ICurrentUserService currentUser, ILogger<ItemMasterController> logger)
+        ICurrentUserService currentUser, ILogger<ItemMasterController> logger, JobCardScannerDbContext db)
     {
         _baplDealer = baplDealer;
         _localItemMaster = localItemMaster;
         _partUploads = partUploads;
         _currentUser = currentUser;
         _logger = logger;
+        _db = db;
     }
 
     /// <summary>GET /api/item-master?q=...&amp;limit=... - the sidebar page's own browse/search list. q is
@@ -128,13 +134,67 @@ public class ItemMasterController : ControllerBase
         return Ok(new { tableExists = status.TableExists, rows = status.Rows, lastSyncedAt = status.LastSyncedAt });
     }
 
-    /// <summary>
-    /// POST /api/item-master/sync - copies BAPL's C_ItemMaster (baplfinal) into JobCardScannerDb's own
-    /// dbo.C_ItemMaster, replacing what was there (all-or-nothing - see LocalItemMasterService.SyncFromBaplAsync).
-    /// CorporateAdmin / SystemAdmin only: it replaces a catalogue every dealer searches, and it is a long-ish
-    /// call (a few seconds to a minute depending on the row count). 409 if a sync is already running, 502 if
-    /// baplfinal or the local table can't be reached (the message says which).
-    /// </summary>
+    /// <summary>POST /api/item-master/internal - adds one internal spare part typed in by a SystemAdmin.
+    /// Stored in dbo.InternalItemMasters, which a BAPL sync never touches. 400 on bad input, 409 if the
+    /// item code already exists (in the internal table or in the synced C_ItemMaster).</summary>
+    [HttpPost("internal")]
+    [Authorize(Policy = Policies.CorporateAdminUp)]
+    public async Task<IActionResult> AddInternal([FromBody] AddInternalItemRequest req)
+    {
+        if (_currentUser.Role.ToString() != "SystemAdmin")
+            return Forbid();
+
+        var code = (req.ItemCode ?? "").Trim();
+        var name = (req.ItemName ?? "").Trim();
+        var display = string.IsNullOrWhiteSpace(req.DisplayName) ? name : req.DisplayName.Trim();
+        var hsn = string.IsNullOrWhiteSpace(req.HsnCode) ? null : req.HsnCode.Trim();
+        var type = string.IsNullOrWhiteSpace(req.ItemType) ? "Internal" : req.ItemType.Trim();
+        var status = string.Equals(req.Status?.Trim(), "N", StringComparison.OrdinalIgnoreCase) ? "N" : "Y";
+
+        if (code.Length == 0) return BadRequest(new { message = "Item Code is required." });
+        if (name.Length == 0) return BadRequest(new { message = "Item Name is required." });
+        if (code.Length > 60) return BadRequest(new { message = "Item Code can be at most 60 characters." });
+        if (name.Length > 300 || display.Length > 300) return BadRequest(new { message = "Item Name / Display Name can be at most 300 characters." });
+        if (hsn is { Length: > 30 }) return BadRequest(new { message = "HSN Code can be at most 30 characters." });
+        if (type.Length > 100) return BadRequest(new { message = "Type can be at most 100 characters." });
+        if (req.DlrPrice < 0) return BadRequest(new { message = "Dealer Price cannot be negative." });
+        if (req.Sgst is < 0 or > 100 || req.Cgst is < 0 or > 100 || req.Igst is < 0 or > 100)
+            return BadRequest(new { message = "SGST / CGST / IGST must be between 0 and 100." });
+
+        // Duplicate check: the internal table first, then the synced BAPL copy (so an internal code never shadows a real part).
+        if (await _db.InternalItemMasters.AnyAsync(x => x.ItemCode == code, HttpContext.RequestAborted))
+            return Conflict(new { message = $"Item Code {code} already exists in the internal items." });
+
+        try
+        {
+            var existing = await _localItemMaster.GetByCodesAsync(new[] { code }, HttpContext.RequestAborted);
+            if (existing is not null && existing.Count > 0)
+                return Conflict(new { message = $"Item Code {code} already exists in the Item Master." });
+        }
+        catch (Exception ex)
+        {
+            // Table missing / never synced: nothing to clash with, so carry on.
+            _logger.LogWarning(ex, "Could not check C_ItemMaster for duplicate code {Code}", code);
+        }
+
+        _db.InternalItemMasters.Add(new InternalItemMaster
+        {
+            ItemCode = code,
+            ItemName = name,
+            DisplayName = display,
+            HsnCode = hsn,
+            DlrPrice = req.DlrPrice,
+            Sgst = req.Sgst,
+            Cgst = req.Cgst,
+            Igst = req.Igst,
+            ItemType = type,
+            Status = status,
+        });
+        await _db.SaveChangesAsync(HttpContext.RequestAborted);
+
+        return Ok(new { itemCode = code, itemName = name });
+    }
+
     /// <summary>GET /api/item-master/last-sync - what the latest sync (since the API last started) added / changed, or 204 when none yet.</summary>
     [HttpGet("last-sync")]
     [Authorize(Policy = Policies.CorporateAdminUp)]
@@ -150,6 +210,13 @@ public class ItemMasterController : ControllerBase
         });
     }
 
+    /// <summary>
+    /// POST /api/item-master/sync - copies BAPL's C_ItemMaster (baplfinal) into JobCardScannerDb's own
+    /// dbo.C_ItemMaster, replacing what was there (all-or-nothing - see LocalItemMasterService.SyncFromBaplAsync).
+    /// CorporateAdmin / SystemAdmin only: it replaces a catalogue every dealer searches, and it is a long-ish
+    /// call (a few seconds to a minute depending on the row count). 409 if a sync is already running, 502 if
+    /// baplfinal or the local table can't be reached (the message says which).
+    /// </summary>
     [HttpPost("sync")]
     [Authorize(Policy = Policies.CorporateAdminUp)]
     public async Task<IActionResult> Sync()
@@ -210,4 +277,19 @@ public class ItemMasterController : ControllerBase
         var byCode = await _baplDealer.GetItemMasterByCodesAsync(codeList, HttpContext.RequestAborted);
         return Ok(byCode.Values);
     }
+}
+
+/// <summary>Body of POST /api/item-master/internal. Only ItemCode and ItemName are required.</summary>
+public class AddInternalItemRequest
+{
+    public string? ItemCode { get; set; }
+    public string? ItemName { get; set; }
+    public string? DisplayName { get; set; }
+    public string? HsnCode { get; set; }
+    public decimal DlrPrice { get; set; }
+    public decimal Sgst { get; set; }
+    public decimal Cgst { get; set; }
+    public decimal Igst { get; set; }
+    public string? ItemType { get; set; }
+    public string? Status { get; set; }
 }

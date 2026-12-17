@@ -13,6 +13,7 @@ import { JobCardDetailPage } from './pages/staff/JobCardDetailPage'
 import { BaplJobCardDetailPage } from './pages/staff/BaplJobCardDetailPage'
 import { PartsPage } from './pages/staff/PartsPage'
 import { PartUploadPage } from './pages/staff/PartUploadPage'
+import { BgSparePartsPage } from './pages/staff/BgSparePartsPage'
 import { ItemMasterPage } from './pages/staff/ItemMasterPage'
 import { ServiceHistoryPage } from './pages/staff/ServiceHistoryPage'
 import { LabourMasterPage } from './pages/staff/LabourMasterPage'
@@ -181,6 +182,14 @@ export default function App() {
           element={
             <RequireRole roles={['ServiceAdvisor', 'WorkshopManager', 'Supervisor', 'DealerAdmin', 'CorporateAdmin', 'SystemAdmin', 'Captain', 'ViceCaptain', 'Technician']}>
               <PartUploadPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/bg-spare-parts"
+          element={
+            <RequireRole roles={['PartsUser', 'WorkshopManager', 'DealerAdmin', 'CorporateAdmin', 'SystemAdmin']}>
+              <BgSparePartsPage />
             </RequireRole>
           }
         />

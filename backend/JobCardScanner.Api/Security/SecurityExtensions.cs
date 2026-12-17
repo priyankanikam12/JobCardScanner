@@ -150,6 +150,7 @@ public static class SecurityExtensions
                 [".webm"] = "video/webm",
                 [".3gp"] = "video/3gpp",
                 [".avi"] = "video/x-msvideo",
+                [".pdf"] = "application/pdf",
             }),
             ServeUnknownFileTypes = false,
             OnPrepareResponse = ctx =>

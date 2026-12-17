@@ -97,6 +97,7 @@ const NAV_ITEMS_BASE: Omit<NavItem, 'key'>[] = [
   // functionality to upload using this excel file for upload") - same role floor as Parts &
   // Inventory above, matching PartUploadController's PartsUserUp/PartsReadUp policies.
   { to: '/part-upload', label: 'Stock Report', icon: '📤', subtitle: 'Import a Stock Summary Detail Report (.xlsx)', roles: ['PartsUser', 'WorkshopManager', 'DealerAdmin', 'CorporateAdmin', 'SystemAdmin'] },
+  { to: '/bg-spare-parts', label: 'BG Spare Parts', icon: '🧩', subtitle: 'BG spare-parts inward and stock', roles: ['PartsUser', 'WorkshopManager', 'DealerAdmin', 'CorporateAdmin', 'SystemAdmin'] },
   // 2026-09-19 "now i want Create Repair Bill and Material Transfer Bill ... Repair Bill tab
   // before Repair Bill Report and Material Transfer Bill before Material Transfer Report" - these
   // two CREATE pages save into JobCardScannerDb's own tables (see RepairBillCreatePage.tsx/

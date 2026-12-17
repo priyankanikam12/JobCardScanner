@@ -43,7 +43,7 @@ JOIN dbo.JobCards j ON j.Id = r.JobCardId
 JOIN dbo.Customers c ON c.Id = j.CustomerId
 LEFT JOIN dbo.ZohoCustomerKeys k ON k.CustomerKey = UPPER(LTRIM(RTRIM(c.Name))) + N'|' + LTRIM(RTRIM(ISNULL(c.Mobile, N'')))
 WHERE r.IsDeleted = 0 AND r.Status = 'Billed'
-  AND NOT EXISTS (SELECT 1 FROM dbo.ZohoInvoicePush p WHERE p.BillId = r.Id AND p.Status = 'Sent')
+  AND NOT EXISTS (SELECT 1 FROM dbo.ZohoInvoicePush p WHERE p.BillId = r.Id AND p.Status IN ('Sent', 'Skipped'))   /* Skipped = non-metro bill, never pushed (delete its row in dbo.ZohoInvoicePush to re-enable) */
   AND (@bn IS NULL OR r.BillNumber = @bn)
   AND (@from IS NULL OR r.BillDate >= @from)   /* 2026-12-16 auto push: never reach back before the go-live date */
   AND (@sf = 0 OR NOT EXISTS (SELECT 1 FROM dbo.ZohoInvoicePush f WHERE f.BillId = r.Id AND f.Status = 'Failed' AND f.UpdatedAt > DATEADD(MINUTE, -@sf, SYSUTCDATETIME())))   /* a bill that failed a check is not retried every minute */";
@@ -96,6 +96,7 @@ FROM dbo.RepairBillDocItems WHERE RepairBillDocId = @b", new Microsoft.Data.SqlC
         var results = new List<ZohoInvoiceOutcome>();
         var client = _client;
         var createCust = _cfg.GetValue("ZohoInvoicePush:CreateCustomers", false);
+        var skipCodes = new HashSet<string>((_cfg.GetSection("ZohoInvoicePush:SkipItemCodes").Get<string[]>() ?? Array.Empty<string>()).Select(x => x.Trim()).Where(x => x.Length > 0), StringComparer.OrdinalIgnoreCase);
         var locations = await LoadLocationMapAsync(ct);
         var itemCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var bills = await LoadBillsAsync(billNumber, ct, fromBillDate, skipFailedMinutes);
@@ -106,6 +107,16 @@ FROM dbo.RepairBillDocItems WHERE RepairBillDocId = @b", new Microsoft.Data.SqlC
             ct.ThrowIfCancellationRequested();
             var errors = new List<string>();
             var lines = await LoadLinesAsync(b.Id, ct);
+
+            // 2026-12-16: non-metro items are not pushed to Zoho. A bill that contains any code listed in ZohoInvoicePush:SkipItemCodes is skipped as a whole (never partly sent).
+            var skipHit = lines.Select(l => l.ItemCode?.Trim() ?? "").FirstOrDefault(c => c.Length > 0 && skipCodes.Contains(c));
+            if (skipHit is not null)
+            {
+                var sd = $"Skipped (non-metro): item {skipHit} is listed in ZohoInvoicePush:SkipItemCodes, so this bill is not pushed to Zoho Books.";
+                results.Add(new(b.BillNumber, "Skipped", sd, b.TotalAmount));
+                if (!dryRun) await SaveAsync(b, "Skipped", null, null, sd, ct);
+                continue;
+            }
             var locationId = ZohoInvoiceBuilder.ResolveLocation(locations, b.DealerCode, b.SubLocation);
             if (locationId is null) errors.Add($"location not mapped / not confirmed ({b.SubLocation ?? b.DealerCode}).");
 

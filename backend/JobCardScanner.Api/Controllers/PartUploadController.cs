@@ -6,6 +6,7 @@ using JobCardScanner.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace JobCardScanner.Api.Controllers;
 
@@ -69,6 +70,10 @@ namespace JobCardScanner.Api.Controllers;
 /// Every other role is scoped to its own dealer exactly as before - and a dealer login ignores
 /// `dealerId`, so it can never read another dealer's stock. Import / Update / Delete stay per dealer
 /// (an upload belongs to a dealer and an org-wide login has none to put it under) - unchanged.
+///
+/// 2026-12-17 (BG Spare Parts): POST bg-inward now takes an invoice date and a LIST of parts for one
+/// invoice + location, and ADDS the received qty to Bal Qty (it used to subtract). All parts are saved
+/// in one SaveChanges. The history row also carries BgInvoiceDate.
 /// </summary>
 [ApiController]
 [Route("api/part-uploads")]
@@ -78,13 +83,15 @@ public class PartUploadController : ControllerBase
     private readonly ICurrentUserService _currentUser;
     private readonly JobCardScannerDbContext _db;
     private readonly ILogger<PartUploadController> _logger;
+    private readonly IWebHostEnvironment _env;
 
-    public PartUploadController(IPartUploadService partUploads, ICurrentUserService currentUser, JobCardScannerDbContext db, ILogger<PartUploadController> logger)
+    public PartUploadController(IPartUploadService partUploads, ICurrentUserService currentUser, JobCardScannerDbContext db, ILogger<PartUploadController> logger, IWebHostEnvironment env)
     {
         _partUploads = partUploads;
         _currentUser = currentUser;
         _db = db;
         _logger = logger;
+        _env = env;
     }
 
     /// <summary>2026-10-12: CorporateAdmin / SystemAdmin have no dealer of their own and read EVERY dealer's stock - see this controller's doc comment.</summary>
@@ -225,12 +232,6 @@ public class PartUploadController : ControllerBase
         }
     }
 
-    /// <summary>The grid's own Edit button (2026-09-21: "...and this below grid...edit button").
-    /// Part No/Location/Report Date/upload metadata are not editable - see PartUploadUpdateRequest's
-    /// doc comment.
-    ///
-    /// 2026-09-29 (SECTION 161): explicit [Authorize] added - see Import's own note above for why
-    /// (class-level gate removed, access unchanged by the 2026-10-03 Get()-only widening above).</summary>
     /// <summary>2026-12-11: the dealer an Edit / Delete applies to - the caller's own dealer, or (CorporateAdmin / SystemAdmin, who have none) the dealer that owns the row.</summary>
     private async Task<Guid?> RowDealerAsync(Guid rowId)
     {
@@ -239,6 +240,12 @@ public class PartUploadController : ControllerBase
         return await _db.PartUploads.AsNoTracking().Where(p => p.Id == rowId).Select(p => (Guid?)p.DealerId).FirstOrDefaultAsync(HttpContext.RequestAborted);
     }
 
+    /// <summary>The grid's own Edit button (2026-09-21: "...and this below grid...edit button").
+    /// Part No/Location/Report Date/upload metadata are not editable - see PartUploadUpdateRequest's
+    /// doc comment.
+    ///
+    /// 2026-09-29 (SECTION 161): explicit [Authorize] added - see Import's own note above for why
+    /// (class-level gate removed, access unchanged by the 2026-10-03 Get()-only widening above).</summary>
     [HttpPut("{id:guid}")]
     [Authorize(Policy = Policies.PartsUserUp)]
     public async Task<IActionResult> Update(Guid id, [FromBody] PartUploadUpdateRequest request)
@@ -301,6 +308,12 @@ public class PartUploadController : ControllerBase
             h.Id,
             changedAt = DateTime.SpecifyKind(h.ChangedAt, DateTimeKind.Utc),   // stored in UTC: the "Z" lets the browser show it in local (IST) time
             h.ChangeType, h.PreviousBalQty, h.NewBalQty, h.ChangedBy, h.Reference,
+            bgInvoiceNo = h.BgInvoiceNo,
+            bgInvoiceDate = h.BgInvoiceDate,
+            partNo = h.PartNo,
+            inwardedAt = h.InwardedAt.HasValue ? DateTime.SpecifyKind(h.InwardedAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+            proofFileName = h.BgInvoiceProofFileName,
+            proofUrl = h.BgInvoiceProofUrl
         }).ToList();
         // 2026-12-05: uploads made before history existed (or before this fix) left no history row. Fall back to the part's own last-upload stamp so the popup still shows when / by whom / which file it was last updated.
         if (rows.Count == 0)
@@ -310,7 +323,162 @@ public class PartUploadController : ControllerBase
                 changedAt = DateTime.SpecifyKind(part.UpdatedAt ?? part.UploadedAt, DateTimeKind.Utc),
                 ChangeType = "Last upload (earlier history not recorded)",
                 PreviousBalQty = (decimal?)null, NewBalQty = (decimal?)part.BalQty, ChangedBy = part.UploadedBy, Reference = part.SourceFileName,
+                bgInvoiceNo = (string?)null,
+                bgInvoiceDate = (DateOnly?)null,
+                partNo = part.PartNo,
+                inwardedAt = (DateTime?)null,
+                proofFileName = (string?)null,
+                proofUrl = (string?)null
             });
         return Ok(new { available = true, currentBalQty = part.BalQty, rows });
     }
+
+    /// <summary>
+    /// 2026-12-17: POST /api/part-uploads/bg-inward (multipart form) - records a BG Spare Parts inward: one invoice (number + date + optional PDF proof)
+    /// with one or more parts for ONE dealer location. The received qty is ADDED to each part's Bal Qty (and Bal Amount is recomputed from the bill price).
+    /// Parts come as a JSON array in "Lines" ([{ "partNo": "...", "qty": 5 }]); the old single PartNo/Qty fields still work. Every part must already exist
+    /// in the Stock Report for that dealer + location. All parts are saved in one SaveChanges - either all are updated or none is.
+    /// </summary>
+    [HttpPost("bg-inward")]
+    [RequestSizeLimit(25_000_000)]
+    [Authorize(Policy = Policies.PartsUserUp)]
+    public async Task<IActionResult> BgInward([FromForm] BgInwardRequest request)
+    {
+        var ct = HttpContext.RequestAborted;
+
+        if (string.IsNullOrWhiteSpace(request.BgInvoiceNo))
+            return BadRequest(new { message = "BG Invoice No. is required." });
+        if (request.InvoiceDate is null)
+            return BadRequest(new { message = "Invoice Date is required." });
+        if (request.InvoiceDate.Value > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)))
+            return BadRequest(new { message = "Invoice Date cannot be in the future." });
+        if (string.IsNullOrWhiteSpace(request.LocationCode))
+            return BadRequest(new { message = "Location is required." });
+
+        // Part lines: sent as a JSON array in "Lines"; a single PartNo/Qty is still accepted.
+        List<BgInwardLine> lines;
+        try
+        {
+            lines = string.IsNullOrWhiteSpace(request.Lines)
+                ? new List<BgInwardLine>()
+                : JsonSerializer.Deserialize<List<BgInwardLine>>(request.Lines, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new List<BgInwardLine>();
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new { message = "The part list could not be read." });
+        }
+        if (lines.Count == 0 && !string.IsNullOrWhiteSpace(request.PartNo))
+            lines.Add(new BgInwardLine { PartNo = request.PartNo, Qty = request.Qty });
+        if (lines.Count == 0)
+            return BadRequest(new { message = "Add at least one part." });
+
+        foreach (var l in lines) l.PartNo = (l.PartNo ?? "").Trim();
+        if (lines.Any(l => l.PartNo.Length == 0))
+            return BadRequest(new { message = "Every line needs a Part No." });
+        if (lines.Any(l => l.Qty <= 0))
+            return BadRequest(new { message = "Qty must be greater than zero for every part." });
+        var dup = lines.GroupBy(l => l.PartNo, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        if (dup is not null)
+            return BadRequest(new { message = $"Part No. {dup.Key} is listed more than once." });
+
+        Guid dealerId;
+        if (_currentUser.DealerId is { } own) dealerId = own;
+        else if (IsOrgWideRole && request.DealerId is { } chosen) dealerId = chosen;
+        else return BadRequest(new { message = "A dealer could not be resolved for this inward." });
+
+        var location = request.LocationCode.Trim();
+        var partNos = lines.Select(l => l.PartNo).ToList();
+        var parts = await _db.PartUploads
+            .Where(p => p.DealerId == dealerId && p.LocationCode == location && partNos.Contains(p.PartNo))
+            .ToListAsync(ct);
+        var byPartNo = parts.ToDictionary(p => p.PartNo.Trim(), StringComparer.OrdinalIgnoreCase);
+        var missing = lines.Where(l => !byPartNo.ContainsKey(l.PartNo)).Select(l => l.PartNo).ToList();
+        if (missing.Count > 0)
+            return NotFound(new { message = $"Part No. not found for the selected Dealer and Location: {string.Join(", ", missing)}" });
+
+        // Proof (optional PDF) - validated first, saved once and shared by every part row of this invoice.
+        string? proofName = null, proofUrl = null;
+        if (request.Proof is not null)
+        {
+            if (request.Proof.Length == 0 || request.Proof.Length > 20_000_000)
+                return BadRequest(new { message = "Invoice proof must be a PDF smaller than 20 MB." });
+            await using (var proofStream = request.Proof.OpenReadStream())
+            {
+                var header = new byte[5];
+                var read = await proofStream.ReadAsync(header.AsMemory(0, 5), ct);
+                if (read < 5 || header[0] != (byte)'%' || header[1] != (byte)'P' || header[2] != (byte)'D' || header[3] != (byte)'F' || header[4] != (byte)'-')
+                    return BadRequest(new { message = "Invoice proof must be a valid PDF file." });
+            }
+
+            var webRoot = _env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot");
+            var relativeDir = Path.Combine("uploads", "bg-spare-parts", dealerId.ToString("N"));
+            var absoluteDir = Path.Combine(webRoot, relativeDir);
+            Directory.CreateDirectory(absoluteDir);
+            var fileName = $"{Guid.NewGuid():N}.pdf";
+            await using (var output = System.IO.File.Create(Path.Combine(absoluteDir, fileName)))
+            {
+                await request.Proof.CopyToAsync(output, ct);
+            }
+            proofName = string.IsNullOrWhiteSpace(request.Proof.FileName) ? fileName : Path.GetFileName(request.Proof.FileName);
+            proofUrl = "/" + relativeDir.Replace(Path.DirectorySeparatorChar, '/') + "/" + fileName;
+        }
+
+        // BG inward ADDS the received quantity to the stock.
+        var invoiceNo = request.BgInvoiceNo.Trim();
+        var inwardedAt = DateTime.UtcNow;
+        var result = new List<object>();
+        foreach (var line in lines)
+        {
+            var part = byPartNo[line.PartNo];
+            var existingBal = part.BalQty ?? 0m;
+            var newBal = existingBal + line.Qty;
+            part.BalQty = newBal;
+            part.BalAmnt = newBal * (part.BillPrice ?? 0m);
+            part.UpdatedAt = inwardedAt;
+
+            _db.PartUploadHistories.Add(new PartUploadHistory
+            {
+                DealerId = dealerId,
+                LocationCode = part.LocationCode,
+                PartNo = part.PartNo,
+                ChangedAt = inwardedAt,
+                ChangeType = "BG Spare Parts inward",
+                PreviousBalQty = existingBal,
+                NewBalQty = newBal,
+                ChangedBy = _currentUser.UserName,
+                Reference = invoiceNo,
+                BgInvoiceNo = invoiceNo,
+                BgInvoiceDate = request.InvoiceDate,
+                InwardedAt = inwardedAt,
+                BgInvoiceProofFileName = proofName,
+                BgInvoiceProofUrl = proofUrl,
+            });
+            result.Add(new { part.Id, part.PartNo, balQty = part.BalQty, balAmount = part.BalAmnt });
+        }
+
+        // One SaveChanges: either every part is updated or none is.
+        await _db.SaveChangesAsync(ct);
+
+        return Ok(new { invoiceNo, inwardedAt, parts = result });
+    }
+}
+
+/// <summary>Body (multipart form) of POST /api/part-uploads/bg-inward.</summary>
+public sealed class BgInwardRequest
+{
+    public Guid? DealerId { get; set; }
+    public string LocationCode { get; set; } = "";
+    public string PartNo { get; set; } = "";      // legacy single-part form
+    public decimal Qty { get; set; }               // legacy single-part form
+    public string? Lines { get; set; }             // JSON: [{ "partNo": "...", "qty": 5 }, ...]
+    public string BgInvoiceNo { get; set; } = "";
+    public DateOnly? InvoiceDate { get; set; }
+    public IFormFile? Proof { get; set; }
+}
+
+/// <summary>One part on a BG inward invoice.</summary>
+public sealed class BgInwardLine
+{
+    public string PartNo { get; set; } = "";
+    public decimal Qty { get; set; }
 }
