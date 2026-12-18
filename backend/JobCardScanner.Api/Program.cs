@@ -334,6 +334,8 @@ builder.Services.AddScoped<IZohoLocationSyncService, ZohoLocationSyncService>();
 builder.Services.AddHostedService<ZohoLocationSyncHostedService>();
 // 2026-12-16: automatic Zoho invoice push when a Repair Bill becomes Billed (job card Closed). OFF by default (ZohoInvoiceAutoPush:Enabled) and a dry run by default (ZohoInvoiceAutoPush:DryRun) - see Services/Zoho/ZohoInvoiceAutoPushHostedService.cs.
 builder.Services.AddHostedService<ZohoInvoiceAutoPushHostedService>();
+// 2026-12-18: daily Zoho stock (inventory adjustment) push per confirmed location. OFF by default (ZohoAdjustmentAutoPush:Enabled), dry run by default - see Services/Zoho/ZohoAdjustmentAutoPushHostedService.cs.
+builder.Services.AddHostedService<ZohoAdjustmentAutoPushHostedService>();
 
 
 builder.Services.AddControllers(o => o.Filters.Add<ActionAccessFilter>()).AddJsonOptions(o =>   // 2026-12-14: Action access (Menu Access page) - server side check, see Services/ActionAccessFilter.cs

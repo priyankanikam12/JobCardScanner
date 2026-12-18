@@ -15,10 +15,12 @@ WHERE r.IsDeleted = 0 AND r.Status = 'Billed'
 GROUP BY UPPER(LTRIM(RTRIM(c.Name))), LTRIM(RTRIM(ISNULL(c.Mobile, N'')));
 
 /* 1. summary */
-SELECT COUNT(*) AS customers_on_waiting_bills,
-       SUM(CASE WHEN EXISTS (SELECT 1 FROM dbo.LedgerMasters l WHERE l.IsActive = 1 AND NULLIF(LTRIM(RTRIM(l.Gstno)), N'') IS NOT NULL
-                              AND (UPPER(LTRIM(RTRIM(l.LedgerName))) = k.CustName OR (k.Mobile <> N'' AND l.MobileNumber = k.Mobile))) THEN 1 ELSE 0 END) AS with_a_ledger_gstin_candidate
-FROM #cust k;
+/* 2026-12-18: SQL Server (Msg 130) does not allow SUM() over an expression that holds a subquery - the flag is computed in an inner query first. */
+SELECT COUNT(*) AS customers_on_waiting_bills, SUM(x.HasCandidate) AS with_a_ledger_gstin_candidate
+FROM (SELECT k.CustName,
+             CASE WHEN EXISTS (SELECT 1 FROM dbo.LedgerMasters l WHERE l.IsActive = 1 AND NULLIF(LTRIM(RTRIM(l.Gstno)), N'') IS NOT NULL
+                               AND (UPPER(LTRIM(RTRIM(l.LedgerName))) = k.CustName OR (k.Mobile <> N'' AND l.MobileNumber = k.Mobile))) THEN 1 ELSE 0 END AS HasCandidate
+      FROM #cust k) x;
 
 /* 2. the candidates (review each: same name / same mobile does not always mean the same party) */
 SELECT k.CustName, k.Mobile, k.WaitingBills, l.LedgerCode, l.LedgerName, l.Gstno,

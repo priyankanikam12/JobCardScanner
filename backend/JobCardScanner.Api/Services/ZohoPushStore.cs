@@ -14,7 +14,7 @@ namespace JobCardScanner.Api.Services;
 /// What is pushed (the same scope as the GET APIs):
 ///   * Customers - Party / Insurance ledgers of the Magnemite dealers Zoho may see (name contains MAGNEMITE, not BAPL dealer codes CUS0347 / CUS0213 / CUS0209): customer.created,
 ///     customer.updated, customer.deleted (a deactivated ledger). Customers written BY Zoho through POST/PUT/DELETE /api/zoho/customers are not pushed back to it.
-///   * Items - continuing items only (active, ProductMainGroupId 2, name not starting A2 / B8): item.created / item.updated, enqueued after each "Sync from BAPL".
+///   * Items - every item of ProductMainGroupId 2 whose name does not start with A2 / B8, discontinued (Status N) ones included since 18.12.2026: item.created / item.updated, enqueued after each "Sync from BAPL".
 /// </summary>
 public static class ZohoPushStore
 {
@@ -250,7 +250,7 @@ public static class ZohoPushStore
 
     private const string ContinuingWhere = @"
             WHERE m.[ProductMainGroupId] = 2
-              AND (m.[Status] IS NULL OR LTRIM(RTRIM(m.[Status])) = 'Y')
+              /* 2026-12-18: discontinued items (Status N) are pushed too - only item names starting A2 / B8 are held back. The payload carries the item's own Status. */
               AND NOT (LTRIM(ISNULL(m.[ItemName], '')) LIKE 'A2%' OR LTRIM(ISNULL(m.[ItemName], '')) LIKE 'B8%')";
 
     private const string ItemSelect = @"
