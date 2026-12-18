@@ -33,9 +33,27 @@ public sealed class ZohoInvoicePushService
 
     public static bool Enabled(IConfiguration c) => c.GetValue("ZohoInvoicePush:Enabled", false);
 
+    /// <summary>2026-12-18: adds a dbo.ZohoCustomerKeys row (new CanonicalCustomerId) for each customer on a waiting Billed bill that has none. Internal table only, nothing goes to Zoho, safe in a dry run. A customer who is the same company under another mobile still has to be merged by hand (same CanonicalCustomerId).</summary>
+    private async Task EnsureCustomerKeysAsync(CancellationToken ct)
+    {
+        try
+        {
+            await _db.Database.ExecuteSqlRawAsync(@"INSERT INTO dbo.ZohoCustomerKeys (CustomerKey, CanonicalCustomerId, CreatedAt)
+SELECT k.CustomerKey, NEWID(), SYSUTCDATETIME()
+FROM (SELECT DISTINCT UPPER(LTRIM(RTRIM(c.Name))) + N'|' + LTRIM(RTRIM(ISNULL(c.Mobile, N''))) AS CustomerKey
+      FROM dbo.RepairBillDocs r JOIN dbo.JobCards j ON j.Id = r.JobCardId JOIN dbo.Customers c ON c.Id = j.CustomerId
+      WHERE r.IsDeleted = 0 AND r.Status = 'Billed' AND LTRIM(RTRIM(ISNULL(c.Name, N''))) <> N''
+        AND NOT EXISTS (SELECT 1 FROM dbo.ZohoInvoicePush p WHERE p.BillId = r.Id AND p.Status IN ('Sent', 'Skipped'))) k
+WHERE NOT EXISTS (SELECT 1 FROM dbo.ZohoCustomerKeys z WHERE z.CustomerKey = k.CustomerKey)", ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { /* a duplicate-key race with another run is harmless: the next call finds the key */ }
+    }
+
     /// <summary>Billed bills not yet Sent, in date order. billNumber = just that bill (exact match).</summary>
     public async Task<List<BillRow>> LoadBillsAsync(string? billNumber, CancellationToken ct, DateOnly? fromBillDate = null, int skipFailedMinutes = 0)
     {
+        await EnsureCustomerKeysAsync(ct);   // 2026-12-18: every customer on a waiting Billed bill gets a key automatically
         var sql = @"SELECT r.Id, r.BillNumber, CAST(r.BillDate AS DATETIME2) AS BillDate, j.JobCardNumber, r.Status, r.Remarks, r.TotalAmount, d.BaplDmsDealerCode AS DealerCode, j.BaplServiceLocationCode AS SubLocation, j.CreatedAt, k.CanonicalCustomerId
 FROM dbo.RepairBillDocs r
 JOIN dbo.Dealers d ON d.Id = r.DealerId

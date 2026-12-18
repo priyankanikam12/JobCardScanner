@@ -57,7 +57,7 @@ public static class ZohoInvoiceBuilder
         for (var i = 0; i < bill.Lines.Count; i++)
         {
             var l = bill.Lines[i]; var at = $"line {i + 1} ({l.ItemCode})";
-            var kind = IssueKind(l.IssueType);
+            var kind = string.IsNullOrWhiteSpace(l.IssueType) ? (l.Rate > 0m ? "Paid" : null) : IssueKind(l.IssueType);   /* 2026-12-18: a blank issue type is read as Paid, as the DMS tax logic does; a blank line with rate 0 still fails */
             if (kind is null) { errors.Add($"{at}: issue type \"{l.IssueType}\" is not Paid, FOC or U/W."); continue; }
             if (l.Qty <= 0) errors.Add($"{at}: quantity must be more than 0.");
             if (!ids.TryGetValue((l.ItemCode ?? "").Trim(), out var itemId)) { errors.Add($"{at}: the item is not in Zoho Books."); continue; }
