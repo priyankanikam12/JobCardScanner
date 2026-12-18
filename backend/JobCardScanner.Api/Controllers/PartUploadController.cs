@@ -74,6 +74,11 @@ namespace JobCardScanner.Api.Controllers;
 /// 2026-12-17 (BG Spare Parts): POST bg-inward now takes an invoice date and a LIST of parts for one
 /// invoice + location, and ADDS the received qty to Bal Qty (it used to subtract). All parts are saved
 /// in one SaveChanges. The history row also carries BgInvoiceDate.
+///
+/// 2026-12-18 (BG Spare Parts + Item Master): a part that is in the Item Master (C_ItemMaster, or the internal items) but has no PartUploads row for the chosen
+/// Dealer + Location can now be inwarded too. GET bg-part-search suggests it (source = "master"); bg-inward then creates the missing Dealer + Location stock row
+/// from the master data (Bal Qty 0) and adds the inward qty to it through the same calculation / history code as any other part. The Item Master itself is never
+/// written - it stays the single source of the part; only the Dealer + Location stock row is created.
 /// </summary>
 [ApiController]
 [Route("api/part-uploads")]
@@ -84,14 +89,16 @@ public class PartUploadController : ControllerBase
     private readonly JobCardScannerDbContext _db;
     private readonly ILogger<PartUploadController> _logger;
     private readonly IWebHostEnvironment _env;
+    private readonly ILocalItemMasterService _localItemMaster;
 
-    public PartUploadController(IPartUploadService partUploads, ICurrentUserService currentUser, JobCardScannerDbContext db, ILogger<PartUploadController> logger, IWebHostEnvironment env)
+    public PartUploadController(IPartUploadService partUploads, ICurrentUserService currentUser, JobCardScannerDbContext db, ILogger<PartUploadController> logger, IWebHostEnvironment env, ILocalItemMasterService localItemMaster)
     {
         _partUploads = partUploads;
         _currentUser = currentUser;
         _db = db;
         _logger = logger;
         _env = env;
+        _localItemMaster = localItemMaster;
     }
 
     /// <summary>2026-10-12: CorporateAdmin / SystemAdmin have no dealer of their own and read EVERY dealer's stock - see this controller's doc comment.</summary>
@@ -333,11 +340,89 @@ public class PartUploadController : ControllerBase
         return Ok(new { available = true, currentBalQty = part.BalQty, rows });
     }
 
+
+    /// <summary>
+    /// 2026-12-18: GET /api/part-uploads/bg-part-search?q=...&amp;locationCode=...[&amp;dealerId=...] - Part No. suggestions for the BG Spare Parts inward form.
+    /// Returns the parts already in the Stock Report of this Dealer + Location (source "stock") first, then parts that are only in the Item Master (C_ItemMaster /
+    /// internal items, active ones) and have no stock row here yet (source "master"). Capped at 30. A master part is never listed twice.
+    /// </summary>
+    [HttpGet("bg-part-search")]
+    [Authorize(Policy = Policies.PartsUserUp)]
+    public async Task<IActionResult> BgPartSearch([FromQuery] string? q, [FromQuery] string? locationCode, [FromQuery] Guid? dealerId)
+    {
+        var ct = HttpContext.RequestAborted;
+        Guid ownerDealer;
+        if (_currentUser.DealerId is { } own) ownerDealer = own;
+        else if (IsOrgWideRole && dealerId is { } chosen) ownerDealer = chosen;
+        else return BadRequest(new { message = "A dealer could not be resolved." });
+        var location = (locationCode ?? "").Trim();
+        if (location.Length == 0) return BadRequest(new { message = "Location is required." });
+        var term = (q ?? "").Trim();
+        if (term.Length == 0) return Ok(Array.Empty<object>());
+
+        var stock = await _db.PartUploads.AsNoTracking()
+            .Where(p => p.DealerId == ownerDealer && p.LocationCode == location
+                        && (p.PartNo.Contains(term) || (p.Description != null && p.Description.Contains(term))))
+            .OrderBy(p => p.PartNo).Take(20)
+            .Select(p => new { p.PartNo, p.Description, p.HsnSacCode, p.ItemType, p.BalQty, p.BillPrice })
+            .ToListAsync(ct);
+
+        var result = new List<object>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in stock)
+        {
+            seen.Add(p.PartNo.Trim());
+            result.Add(new { partNo = p.PartNo, description = p.Description, source = "stock", hsnCode = p.HsnSacCode, itemType = p.ItemType, balQty = p.BalQty, dlrPrice = p.BillPrice });
+        }
+
+        // Parts that exist in the Item Master but not (yet) in this Dealer + Location's stock.
+        try
+        {
+            var master = await _localItemMaster.SearchAsync(term, 40, ct, activeOnly: true);
+            foreach (var m in master)
+            {
+                if (result.Count >= 30) break;
+                var code = (m.ItemCode ?? "").Trim();
+                if (code.Length == 0 || !seen.Add(code)) continue;
+                result.Add(new
+                {
+                    partNo = code, description = m.ItemName ?? m.DisplayName, source = "master", hsnCode = m.HsnCode, itemType = m.ItemType,
+                    balQty = (decimal?)null, dlrPrice = (decimal?)m.DlrPrice, sgst = (decimal?)m.Sgst, cgst = (decimal?)m.Cgst, igst = (decimal?)m.Igst,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Item Master search failed for BG part search (q: {Q}) - stock rows only.", term);
+        }
+
+        // Internal items added from the Item Master page (kept in their own table, independent of the BAPL sync).
+        if (result.Count < 30)
+        {
+            var internals = await _db.InternalItemMasters.AsNoTracking()
+                .Where(x => x.Status != "N" && (x.ItemCode.Contains(term) || x.ItemName.Contains(term)))
+                .OrderBy(x => x.ItemCode).Take(20).ToListAsync(ct);
+            foreach (var m in internals)
+            {
+                if (result.Count >= 30) break;
+                var code = (m.ItemCode ?? "").Trim();
+                if (code.Length == 0 || !seen.Add(code)) continue;
+                result.Add(new
+                {
+                    partNo = code, description = (string?)(m.ItemName ?? m.DisplayName), source = "master", hsnCode = m.HsnCode, itemType = m.ItemType,
+                    balQty = (decimal?)null, dlrPrice = (decimal?)m.DlrPrice, sgst = (decimal?)m.Sgst, cgst = (decimal?)m.Cgst, igst = (decimal?)m.Igst,
+                });
+            }
+        }
+        return Ok(result);
+    }
+
     /// <summary>
     /// 2026-12-17: POST /api/part-uploads/bg-inward (multipart form) - records a BG Spare Parts inward: one invoice (number + date + optional PDF proof)
     /// with one or more parts for ONE dealer location. The received qty is ADDED to each part's Bal Qty (and Bal Amount is recomputed from the bill price).
-    /// Parts come as a JSON array in "Lines" ([{ "partNo": "...", "qty": 5 }]); the old single PartNo/Qty fields still work. Every part must already exist
-    /// in the Stock Report for that dealer + location. All parts are saved in one SaveChanges - either all are updated or none is.
+    /// Parts come as a JSON array in "Lines" ([{ "partNo": "...", "qty": 5 }]); the old single PartNo/Qty fields still work. A part that is not yet in the Stock Report
+    /// of that dealer + location but is in the Item Master (C_ItemMaster / internal items) gets its stock row created from the master data first (2026-12-18).
+    /// A part found in neither place is refused. All parts are saved in one SaveChanges - either all are updated or none is.
     /// </summary>
     [HttpPost("bg-inward")]
     [RequestSizeLimit(25_000_000)]
@@ -393,8 +478,65 @@ public class PartUploadController : ControllerBase
             .ToListAsync(ct);
         var byPartNo = parts.ToDictionary(p => p.PartNo.Trim(), StringComparer.OrdinalIgnoreCase);
         var missing = lines.Where(l => !byPartNo.ContainsKey(l.PartNo)).Select(l => l.PartNo).ToList();
+
+        // 2026-12-18: parts with no stock row for this Dealer + Location are created from the Item Master (C_ItemMaster, then the internal items).
+        // The master record is only read - the new row is this Dealer + Location's own stock row, starting at Bal Qty 0 (the inward below adds the qty).
+        var newPartNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (missing.Count > 0)
-            return NotFound(new { message = $"Part No. not found for the selected Dealer and Location: {string.Join(", ", missing)}" });
+        {
+            var masterByCode = new Dictionary<string, (string Code, string? Name, string? Hsn, string? Type, decimal Price, string? Status)>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var local = await _localItemMaster.GetByCodesAsync(missing, ct);
+                if (local is not null)
+                    foreach (var m in local.Values)
+                        if (!string.IsNullOrWhiteSpace(m.ItemCode))
+                            masterByCode[m.ItemCode.Trim()] = (m.ItemCode.Trim(), m.ItemName ?? m.DisplayName, m.HsnCode, m.ItemType, (decimal?)m.DlrPrice ?? 0m, m.Status);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not read the local Item Master for BG inward - checking internal items only.");
+            }
+            var stillMissing = missing.Where(c => !masterByCode.ContainsKey(c)).ToList();
+            if (stillMissing.Count > 0)
+            {
+                var internals = await _db.InternalItemMasters.AsNoTracking().Where(x => stillMissing.Contains(x.ItemCode)).ToListAsync(ct);
+                foreach (var m in internals)
+                    masterByCode[m.ItemCode.Trim()] = (m.ItemCode.Trim(), m.ItemName ?? m.DisplayName, m.HsnCode, m.ItemType, (decimal?)m.DlrPrice ?? 0m, m.Status);
+            }
+
+            var notFound = missing.Where(c => !masterByCode.ContainsKey(c)).ToList();
+            if (notFound.Count > 0)
+                return NotFound(new { message = $"Part No. not found in the Stock Report or the Item Master: {string.Join(", ", notFound)}" });
+            var inactive = missing.Where(c => string.Equals(masterByCode[c].Status?.Trim(), "N", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (inactive.Count > 0)
+                return BadRequest(new { message = $"Inactive in the Item Master, cannot be inwarded: {string.Join(", ", inactive)}" });
+
+            static string? Cut(string? v, int max) => string.IsNullOrWhiteSpace(v) ? null : (v.Trim().Length > max ? v.Trim()[..max] : v.Trim());
+            foreach (var code in missing)
+            {
+                var m = masterByCode[code];
+                var row = new PartUpload
+                {
+                    DealerId = dealerId,
+                    LocationCode = location,
+                    ReportDate = request.InvoiceDate!.Value,
+                    PartNo = Cut(m.Code, 60)!,
+                    Description = Cut(m.Name, 300),
+                    BillPrice = m.Price,
+                    HsnSacCode = Cut(m.Hsn, 20),
+                    ItemType = Cut(m.Type, 40),
+                    BalQty = 0m,
+                    BalAmnt = 0m,
+                    SourceFileName = Cut($"BG inward {request.BgInvoiceNo.Trim()} (new from Item Master)", 255),
+                    UploadedBy = _currentUser.UserName,
+                    UploadedAt = DateTime.UtcNow,
+                };
+                _db.PartUploads.Add(row);
+                byPartNo[code] = row;
+                newPartNos.Add(code);
+            }
+        }
 
         // Proof (optional PDF) - validated first, saved once and shared by every part row of this invoice.
         string? proofName = null, proofUrl = null;
@@ -442,7 +584,7 @@ public class PartUploadController : ControllerBase
                 LocationCode = part.LocationCode,
                 PartNo = part.PartNo,
                 ChangedAt = inwardedAt,
-                ChangeType = "BG Spare Parts inward",
+                ChangeType = newPartNos.Contains(line.PartNo) ? "BG Spare Parts inward (new part)" : "BG Spare Parts inward",
                 PreviousBalQty = existingBal,
                 NewBalQty = newBal,
                 ChangedBy = _currentUser.UserName,
@@ -453,13 +595,13 @@ public class PartUploadController : ControllerBase
                 BgInvoiceProofFileName = proofName,
                 BgInvoiceProofUrl = proofUrl,
             });
-            result.Add(new { part.Id, part.PartNo, balQty = part.BalQty, balAmount = part.BalAmnt });
+            result.Add(new { part.Id, part.PartNo, balQty = part.BalQty, balAmount = part.BalAmnt, isNew = newPartNos.Contains(line.PartNo) });
         }
 
         // One SaveChanges: either every part is updated or none is.
         await _db.SaveChangesAsync(ct);
 
-        return Ok(new { invoiceNo, inwardedAt, parts = result });
+        return Ok(new { invoiceNo, inwardedAt, newParts = newPartNos.Count, parts = result });
     }
 }
 

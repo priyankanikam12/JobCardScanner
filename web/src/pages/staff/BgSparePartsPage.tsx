@@ -13,6 +13,8 @@ import './BgSparePartsPage.css'
  * Inward form is one row; BG inward ADDS the qty to Bal Qty; one invoice can carry many parts.
  * 2026-12-17: Dealer / Location / + Add on one line; sortable Grid + List tables; the action icon opens the part's
  * inward history in its own "Inward History" tab next to the "Stock" tab.
+ * 2026-12-18: the Part No. search also offers parts that are only in the Item Master (C_ItemMaster / internal items) and have no stock row for the
+ * chosen Dealer + Location yet. Picking one shows its master details; saving creates that Dealer + Location stock row (starting at 0) and adds the inward qty.
  */
 
 interface Dealer { id: string; name: string }
@@ -32,7 +34,13 @@ interface BgHistoryRow {
   changedBy: string | null
   reference: string | null
 }
-interface InwardLine { partNo: string; description: string | null; qty: number; balQty: number; billPrice: number }
+interface InwardLine { partNo: string; description: string | null; qty: number; balQty: number; billPrice: number; isNew: boolean }
+/** One Part No. suggestion: "stock" = already in this Dealer + Location's stock, "master" = only in the Item Master. */
+interface PartOption {
+  partNo: string; description?: string | null; source: 'stock' | 'master'
+  hsnCode?: string | null; itemType?: string | null; balQty?: number | null; dlrPrice?: number | null
+  sgst?: number | null; cgst?: number | null; igst?: number | null
+}
 
 const todayStr = () => {
   const d = new Date()
@@ -68,6 +76,8 @@ export function BgSparePartsPage() {
   const [qty, setQty] = useState('')
   const [lines, setLines] = useState<InwardLine[]>([])
   const [selected, setSelected] = useState<PartUpload | null>(null)
+  const [masterSel, setMasterSel] = useState<PartOption | null>(null)   // chosen part that has no stock row here yet
+  const [options, setOptions] = useState<PartOption[]>([])
   const [gridMode, setGridMode] = useState<'grid' | 'list'>('grid')
   const [activeTab, setActiveTab] = useState<'stock' | 'history'>('stock')
   const [historyPart, setHistoryPart] = useState<PartUpload | null>(null)
@@ -103,14 +113,42 @@ export function BgSparePartsPage() {
   }
 
   useEffect(() => {
-    setSelected(null); setPartNo(''); setQty(''); setLines([])
+    setSelected(null); setMasterSel(null); setOptions([]); setPartNo(''); setQty(''); setLines([])
     setHistory([]); setHistoryPart(null); setActiveTab('stock')
     loadRows().catch(() => setRows([]))
   }, [dealerId, locationCode]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const suggestions = useMemo(() =>
-    rows.filter(r => r.partNo.toLowerCase().includes(partNo.trim().toLowerCase())).slice(0, 20),
-  [rows, partNo])
+  const pickOption = (o: PartOption) => {
+    setPartNo(o.partNo)
+    setPickerOpen(false)
+    if (o.source === 'stock') {
+      setSelected(rows.find(r => r.partNo.trim().toLowerCase() === o.partNo.trim().toLowerCase()) ?? null)
+      setMasterSel(null)
+    } else {
+      setMasterSel(o)
+      setSelected(null)
+    }
+  }
+
+  // Part No. suggestions: this Dealer + Location's stock first, then Item Master parts that have no stock row here yet.
+  useEffect(() => {
+    const term = partNo.trim()
+    if (!showInward || !dealerId || !locationCode || !term || selected || masterSel) { setOptions([]); return }
+    let cancelled = false
+    const t = setTimeout(() => {
+      staffApi.get<PartOption[]>('/api/part-uploads/bg-part-search', { params: { q: term, locationCode, dealerId: orgWide ? dealerId : undefined } })
+        .then(r => {
+          if (cancelled) return
+          setOptions(r.data)
+          // typed an exact Part No.: pick it automatically
+          const exact = r.data.find(o => o.partNo.trim().toLowerCase() === term.toLowerCase())
+          if (exact) pickOption(exact)
+        })
+        .catch(() => { if (!cancelled) setOptions([]) })
+    }, 250)
+    return () => { cancelled = true; clearTimeout(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partNo, showInward, dealerId, locationCode, selected, masterSel])
 
   const columns = useMemo<Column<PartUpload>[]>(() => [
     { key: 'partNo', label: 'Part No', value: r => r.partNo },
@@ -150,16 +188,12 @@ export function BgSparePartsPage() {
   const partNumbers = useMemo(() => [...new Set(rows.map(r => r.partNo).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [rows])
   const colLabel = (key: string) => columns.find(c => c.key === key)?.label ?? key
 
-  const choosePart = (r: PartUpload) => {
-    setPartNo(r.partNo)
-    setSelected(r)
-    setPickerOpen(false)
-  }
-
   const parsedQty = Number(qty)
-  const unitAmount = selected?.billPrice ?? 0
+  const unitAmount = selected ? (selected.billPrice ?? 0) : (masterSel?.dlrPrice ?? 0)
+  const currentBal = selected ? (selected.balQty ?? 0) : 0   // a part new to this location starts at 0
+  const hasPart = !!selected || !!masterSel
   // BG inward ADDS to the stock.
-  const projectedBal = selected ? (selected.balQty ?? 0) + (Number.isFinite(parsedQty) ? parsedQty : 0) : 0
+  const projectedBal = hasPart ? currentBal + (Number.isFinite(parsedQty) ? parsedQty : 0) : 0
   const projectedAmount = projectedBal * unitAmount
 
   const resetAll = () => {
@@ -169,6 +203,8 @@ export function BgSparePartsPage() {
     setQty('')
     setLines([])
     setSelected(null)
+    setMasterSel(null)
+    setOptions([])
     setProof(null)
     setProofKey(k => k + 1)
     setPickerOpen(false)
@@ -176,12 +212,15 @@ export function BgSparePartsPage() {
 
   /** Validates the Part No. / Qty boxes; returns the line, or null after showing why not. */
   const buildCurrentLine = (existing: InwardLine[]): InwardLine | null => {
-    if (!selected) { setMessage('Select a Part No. from the list.'); return null }
+    const pn = selected?.partNo ?? masterSel?.partNo
+    if (!pn) { setMessage('Select a Part No. from the list.'); return null }
     if (!qty || !(parsedQty > 0)) { setMessage('Qty must be greater than zero.'); return null }
-    if (existing.some(l => l.partNo.toLowerCase() === selected.partNo.toLowerCase())) {
-      setMessage(`${selected.partNo} is already in the list.`); return null
+    if (existing.some(l => l.partNo.toLowerCase() === pn.toLowerCase())) {
+      setMessage(`${pn} is already in the list.`); return null
     }
-    return { partNo: selected.partNo, description: selected.description ?? null, qty: parsedQty, balQty: selected.balQty ?? 0, billPrice: selected.billPrice ?? 0 }
+    return selected
+      ? { partNo: selected.partNo, description: selected.description ?? null, qty: parsedQty, balQty: selected.balQty ?? 0, billPrice: selected.billPrice ?? 0, isNew: false }
+      : { partNo: pn, description: masterSel?.description ?? null, qty: parsedQty, balQty: 0, billPrice: masterSel?.dlrPrice ?? 0, isNew: true }
   }
 
   const addLine = () => {
@@ -189,7 +228,7 @@ export function BgSparePartsPage() {
     const line = buildCurrentLine(lines)
     if (!line) return
     setLines(l => [...l, line])
-    setPartNo(''); setQty(''); setSelected(null); setPickerOpen(false)
+    setPartNo(''); setQty(''); setSelected(null); setMasterSel(null); setOptions([]); setPickerOpen(false)
   }
 
   const removeLine = (p: string) => setLines(l => l.filter(x => x.partNo !== p))
@@ -218,7 +257,8 @@ export function BgSparePartsPage() {
       if (orgWide) form.append('DealerId', dealerId)
       if (proof) form.append('Proof', proof)
       await staffApi.post('/api/part-uploads/bg-inward', form)
-      setMessage(`BG inward recorded for ${toSave.length} part${toSave.length > 1 ? 's' : ''}.`)
+      const created = toSave.filter(l => l.isNew).length
+      setMessage(`BG inward recorded for ${toSave.length} part${toSave.length > 1 ? 's' : ''}${created > 0 ? ` (${created} newly added to this location's stock)` : ''}.`)
       setShowInward(false)
       resetAll()
       await loadRows()
@@ -318,15 +358,18 @@ export function BgSparePartsPage() {
                   onChange={e => {
                     const value = e.target.value
                     setPartNo(value)
-                    setSelected(rows.find(r => r.partNo.trim().toLowerCase() === value.trim().toLowerCase()) ?? null)
+                    setSelected(null)       // typing again clears the pick; the list below offers the matches
+                    setMasterSel(null)
                     setPickerOpen(true)
                   }}
                 />
-                {pickerOpen && partNo && !rows.some(r => r.partNo.trim().toLowerCase() === partNo.trim().toLowerCase()) && suggestions.length > 0 && (
+                {pickerOpen && partNo && !selected && !masterSel && options.length > 0 && (
                   <div className="bgsp-part-results">
-                    {suggestions.map(r => (
-                      <button type="button" key={r.id} onClick={() => choosePart(r)}>
-                        <strong>{r.partNo}</strong><span>{r.description}</span>
+                    {options.map(o => (
+                      <button type="button" key={`${o.source}-${o.partNo}`} onClick={() => pickOption(o)}>
+                        <strong>{o.partNo}</strong>
+                        <span>{o.description}</span>
+                        <em className={`bgsp-src ${o.source}`}>{o.source === 'stock' ? `In stock · ${o.balQty ?? 0}` : 'Item Master · new here'}</em>
                       </button>
                     ))}
                   </div>
@@ -345,6 +388,30 @@ export function BgSparePartsPage() {
               <button className="btn" onClick={addLine} disabled={saving}>+ Add</button>
             </div>
           </div>
+
+          {masterSel && (
+            <div className="bgsp-part-details">
+              <div className="bgsp-part-details-head"><strong>{masterSel.partNo}</strong><span>{masterSel.description}</span><em className="bgsp-src master">Item Master · new here</em></div>
+              <p className="bgsp-new-note">This part is in the Item Master but has no stock yet for this Dealer and Location. Saving creates its stock record here, starting at 0, and adds the inward Qty.</p>
+              <div className="bgsp-detail-grid">
+                <div><span>Part No</span><strong>{masterSel.partNo}</strong></div>
+                <div><span>Description</span><strong>{masterSel.description ?? '-'}</strong></div>
+                <div><span>Location</span><strong>{locationCode}</strong></div>
+                <div><span>HSN/SAC Code</span><strong>{masterSel.hsnCode ?? '-'}</strong></div>
+                <div><span>Item Type</span><strong>{masterSel.itemType ?? '-'}</strong></div>
+                <div><span>Dealer Price (Unit Amount)</span><strong>{masterSel.dlrPrice ?? 0}</strong></div>
+                <div><span>SGST %</span><strong>{masterSel.sgst ?? 0}</strong></div>
+                <div><span>CGST %</span><strong>{masterSel.cgst ?? 0}</strong></div>
+                <div><span>IGST %</span><strong>{masterSel.igst ?? 0}</strong></div>
+              </div>
+              <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', padding: '0 16px 16px', fontSize: 13 }}>
+                <div><strong>Existing Bal Qty:</strong> 0</div>
+                <div><strong>Unit Amount:</strong> {unitAmount}</div>
+                <div><strong>Bal Qty after inward:</strong> {projectedBal}</div>
+                <div><strong>Bal Amount after inward:</strong> {projectedAmount}</div>
+              </div>
+            </div>
+          )}
 
           {selected && (
             <div className="bgsp-part-details">
@@ -404,7 +471,7 @@ export function BgSparePartsPage() {
                 <tbody>
                   {lines.map(l => (
                     <tr key={l.partNo}>
-                      <td>{l.partNo}</td>
+                      <td>{l.partNo}{l.isNew && <em className="bgsp-src master" style={{ marginLeft: 8 }}>New here</em>}</td>
                       <td>{l.description ?? '—'}</td>
                       <td className="text-end">{l.balQty}</td>
                       <td className="text-end">+{l.qty}</td>

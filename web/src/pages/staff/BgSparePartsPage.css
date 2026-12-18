@@ -243,3 +243,19 @@
 @media (max-width: 900px) {
   .bgsp-detail-grid { grid-template-columns: 1fr; }
 }
+
+/* Part No. suggestion source badge (In stock / Item Master) */
+.bgsp-part-results button { align-items: center; }
+.bgsp-part-results button span { flex: 1; text-align: left; margin-left: 12px; }
+.bgsp-src {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.bgsp-src.stock { background: #ecfdf3; color: #15803d; }
+.bgsp-src.master { background: #fff7ed; color: #c2410c; }
+.bgsp-part-details-head .bgsp-src { margin-left: auto; }
+.bgsp-new-note { margin: 0; padding: 10px 16px; background: #fff7ed; color: #9a3412; font-size: 13px; border-bottom: 1px solid #fed7aa; }
