@@ -136,6 +136,18 @@ export function PartUploadPage() {
   // ---------------- Location dropdown - scoped to the signed-in user's own accessible workshops ----------------
   // (a head-office login has none of its own, so its Location filter follows the dealer chosen in the Dealer filter above)
   const [workshops, setWorkshops] = useState<WorkshopOption[]>([])
+  // 2026-12-19 ("in Stock Report Excel/PDF, after the Location Code also add the Location Name"): code -> name for EVERY location the signed-in user may see (GET /api/dealer-locations without a dealerId -
+  // a head-office login gets all dealers, a dealer login its own). The dropdown list above only holds the ONE selected dealer's locations, so with "All dealers" chosen it could not name most rows.
+  const [allLocNames, setAllLocNames] = useState<Record<string, string>>({})
+  useEffect(() => {
+    staffApi.get<WorkshopOption[]>('/api/dealer-locations', { params: { includeInactive: true } })
+      .then((res) => {
+        const map: Record<string, string> = {}
+        if (Array.isArray(res.data)) res.data.forEach((w) => { if (w.locCode && w.locName) map[w.locCode] = w.locName })
+        setAllLocNames(map)
+      })
+      .catch(() => setAllLocNames({})) // names then come from the selected dealer's list only
+  }, [])
   const [locVersion, setLocVersion] = useState(0) // bumped after a location is switched on/off so every list re-reads
   const workshopDealerId = profile?.dealerId || filterDealerId
   useEffect(() => {
@@ -371,7 +383,9 @@ export function PartUploadPage() {
     { header: 'MT Transfer Qty', value: (r) => r.mtTransferQty ?? '' },
     { header: 'Bal Amount', value: (r) => r.balAmnt ?? '' },
     { header: 'Bill Price', value: (r) => r.billPrice ?? '' },
-    { header: 'Location', value: (r) => locName(r.locationCode) },
+    // 2026-12-19: Excel / PDF now carry the Location Code (e.g. CUS0213W1) and, right after it, the Location Name (blank when no name is known for that code).
+    { header: 'Location Code', value: (r) => r.locationCode },
+    { header: 'Location Name', value: (r) => workshops.find((w) => w.locCode === r.locationCode)?.locName ?? allLocNames[r.locationCode] ?? '' },
     { header: 'Report Date', value: (r) => fmtDate(r.reportDate) },
     { header: 'Uploaded At', value: (r) => fmtDate(r.uploadedAt) },
   ]
