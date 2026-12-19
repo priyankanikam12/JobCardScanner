@@ -242,8 +242,10 @@ public class JobCardsController : ControllerBase
                 AvailableQty: (int)(availableQtyByCode.TryGetValue(i.ItemCode.Trim(), out var qty) ? qty : 0m),
                 StockByLocation: StockAt(i.ItemCode.Trim())));
 
-        if (locFilter is not null)
-            itemMasterRows = itemMasterRows.Where(r => codesAtLocation.Contains(r.ItemCode));
+        // 2026-12-19 ("the part is in C_ItemMaster but does not show on the job card page"): the list is NO LONGER cut down to the parts uploaded at the job card's location.
+        // That cut (added 2026-12-05) hid every active Item Master part that this location had never uploaded (e.g. 22VX030180AS, 22VX110060ASBG - both Status Y, in C_ItemMaster, not in
+        // this location's Part Upload), and the screen said "does not exist in Item Master" although it does. Every active, continuing Item Master part is listed now; AvailableQty is
+        // still this location's own stock (0 when nothing was uploaded there), and the sort below (qty first) keeps the parts the location actually holds at the top.
 
         return Ok(itemMasterRows.Concat(partUploadOnlyRows)
             .OrderByDescending(r => r.AvailableQty)
