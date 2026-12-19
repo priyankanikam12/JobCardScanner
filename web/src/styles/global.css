@@ -243,6 +243,9 @@ button {
 .topbar-logo { display: block; max-height: 28px; max-width: 140px; object-fit: contain; margin-right: 4px; }
 .topbar .back-btn { background: var(--navy-light); border-color: var(--navy-lighter); color: #e5e7eb; box-shadow: none; }
 .topbar .back-btn:hover { background: var(--navy-lighter); border-color: var(--navy-lighter); color: #fff; }
+/* 2026-12-19: Back sits at the top-left corner of every staff page - a little more presence and a visible keyboard focus ring. */
+.topbar .back-btn { font-weight: 600; padding-left: 12px; padding-right: 14px; border-radius: 999px; white-space: nowrap; }
+.topbar .back-btn:focus-visible { outline: 2px solid #1dd78a; outline-offset: 2px; }
 .topbar .profile-trigger:hover { background: var(--navy-light); }
 .topbar .profile-trigger > div > div:first-child { color: #fff; }
 .topbar .profile-trigger .muted { color: #94a3b8; }

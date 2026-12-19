@@ -39,6 +39,8 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // 2026-12-19: a mistyped password is often just Caps Lock - show a small warning under the password box while it is on.
+  const [capsLockOn, setCapsLockOn] = useState(false)
 
   // 3D effect (2026-11-25): the pointer position over the hero / sign-in panel is written into CSS variables (--tilt-x / --tilt-y, each -0.5 .. 0.5) and LoginPage.css turns them into a gentle
   // rotation of the scooter stage and of the sign-in card. Only style properties are touched - no React state - so moving the mouse never re-renders the form.
@@ -245,7 +247,7 @@ export function LoginPage() {
                        BaplDmsService.VerifyDealerCredentialsAsync) - the browser's built-in email
                        format validation would otherwise silently block submitting that. */}
                     <InputWithIcon icon={<UserIcon />}>
-                      <input type="text" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@dealer.com or CUS0001" />
+                      <input type="text" required autoFocus={!email} autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@dealer.com or CUS0001" />
                     </InputWithIcon>
                   </label>
                   <div className="jcs-field">
@@ -263,9 +265,16 @@ export function LoginPage() {
                         Forgot password?
                       </button>
                     </div>
-                    <InputWithIcon icon={<LockIcon />}>
-                      <PasswordInput required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
-                    </InputWithIcon>
+                    <div
+                      onKeyUp={(e) => setCapsLockOn(e.getModifierState('CapsLock'))}
+                      onKeyDown={(e) => setCapsLockOn(e.getModifierState('CapsLock'))}
+                      onBlur={() => setCapsLockOn(false)}
+                    >
+                      <InputWithIcon icon={<LockIcon />}>
+                        <PasswordInput required autoFocus={!!email} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
+                      </InputWithIcon>
+                    </div>
+                    {capsLockOn && <p className="jcs-caps-warning" role="status">Caps Lock is on - your password is case sensitive.</p>}
                   </div>
                   <label className="jcs-remember">
                     <input type="checkbox" checked={rememberMe} onChange={(e) => setRememberMe(e.target.checked)} />
@@ -320,8 +329,8 @@ export function LoginPage() {
                 </form>
               )}
 
-              {error && <p className="error-text">{error}</p>}
-              {info && !error && <p className="jcs-info-text">{info}</p>}
+              {error && <p className="error-text" role="alert">{error}</p>}
+              {info && !error && <p className="jcs-info-text" role="status">{info}</p>}
             </div>
           )}
 

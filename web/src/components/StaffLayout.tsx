@@ -417,7 +417,15 @@ export function StaffLayout() {
   const { instance } = useMsal()
   const navigate = useNavigate()
   const location = useLocation()
-  const backTarget = resolveBackTarget(location.pathname)
+  // 2026-12-19 ("on every page a back button - when I go back it must open the page I was on before"): Back now goes to the page the user ACTUALLY came from (browser history), not always to
+  // the Dashboard. React Router's BrowserRouter writes a running position number ("idx") into window.history.state on every navigation. The position when this layout first appeared is
+  // remembered; as long as the current position is higher than that, there is an earlier in-app page to return to, so Back = navigate(-1). That also keeps working after the user
+  // presses the browser's own Back/Forward. When there is nothing earlier inside the app (page opened by a direct link, a refresh, or straight after sign-in) it falls back to the
+  // page's logical parent from resolveBackTarget() below, so Back never drops the user out of the app (for example onto the login page).
+  const firstHistoryIdx = useRef<number>(typeof window !== 'undefined' ? ((window.history.state as { idx?: number } | null)?.idx ?? 0) : 0)
+  const currentHistoryIdx = (window.history.state as { idx?: number } | null)?.idx ?? 0
+  const hasPreviousPage = currentHistoryIdx > firstHistoryIdx.current
+  const backTarget: string | null = hasPreviousPage ? 'history' : resolveBackTarget(location.pathname)
 
   // Sidebar rail/expand state (see .sidebar's own comment in global.css for the full rationale).
   // 2026-09-18: the hamburger button is gone per your request - the sidebar is now always visible
@@ -549,8 +557,9 @@ export function StaffLayout() {
           {backTarget && (
             <button
               className="btn btn-sm back-btn"
-              aria-label="Back"
-              onClick={(e) => { e.stopPropagation(); navigate(backTarget) }}
+              aria-label="Back to the previous page"
+              title="Back to the previous page"
+              onClick={(e) => { e.stopPropagation(); if (backTarget === 'history') navigate(-1); else navigate(backTarget) }}
               style={{ marginLeft: 8 }}
             >
               ← Back
