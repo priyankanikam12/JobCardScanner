@@ -158,11 +158,21 @@ export function RepairBillListPage() {
   }
   useEffect(() => { loadCombined() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const deleteBill = (id: string) => {
+  // 2026-12-22 ("when I delete a Repair Bill the job card must open by itself - no need to reopen it manually"): the bill's job card is read BEFORE the delete (afterwards the bill is gone),
+  // and once the delete has succeeded the job card page opens. A bill with no job card (or one whose job card could not be read) stays on this list and refreshes it, as before.
+  const deleteBill = async (id: string) => {
     if (!window.confirm('Delete this repair bill? This cannot be undone.')) return
-    staffApi.delete(`/api/repair-bill-docs/${id}`)
-      .then(() => loadCombined())
-      .catch((err) => alert(err?.response?.data?.message ?? 'Could not delete the repair bill.'))
+    let jobCardId: string | null = null
+    try {
+      const { data: bill } = await staffApi.get<RepairBillDoc>(`/api/repair-bill-docs/${id}`)
+      jobCardId = bill.jobCardId ?? null
+    } catch { /* best effort - the delete below still goes ahead and the list simply refreshes */ }
+    const deleted = await staffApi.delete(`/api/repair-bill-docs/${id}`)
+      .then(() => true)
+      .catch((err) => { alert(err?.response?.data?.message ?? 'Could not delete the repair bill.'); return false })
+    if (!deleted) return
+    if (jobCardId) navigate(`/jobcards/${jobCardId}`)
+    else loadCombined()
   }
 
   // Same PUT .../status Billed transition as RepairBillCreatePage.tsx's own saveAsInvoice/

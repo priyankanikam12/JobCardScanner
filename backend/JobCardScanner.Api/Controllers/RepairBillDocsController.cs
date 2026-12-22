@@ -843,11 +843,50 @@ public class RepairBillDocsController : ControllerBase
             }
         }
 
+        // 2026-12-22 ("after I delete the repair bill the job card is still shown Closed - it must open again by itself, no manual reopen"): saving a bill as an Invoice (Billed) closes its job card
+        // (UpdateStatus above sets Status Closed + ClosedAt + ActualDeliveryAt and advances the stage to "invoice_generated"). Deleting that invoice now undoes exactly that close, in the same save as
+        // the delete - UNLESS the job card still has another live Billed bill (then it stays Closed). The job card goes back to In Progress, and its stage steps back to the one it was in before
+        // the invoice stage (history row added, so the Workflow Timeline shows the reopening). ActualDeliveryAt is cleared only when it was stamped together with ClosedAt (within a minute) -
+        // a delivery date recorded earlier on its own is kept. A deleted Proforma bill never closed the job card, so it changes nothing.
+        JobCard? reopenedJc = null;
+        if (bill.Status == RepairBillDocStatus.Billed && bill.JobCardId is not null)
+        {
+            var anotherBilled = await _db.RepairBillDocs.AnyAsync(r => r.JobCardId == bill.JobCardId && r.Id != bill.Id && !r.IsDeleted && r.Status == RepairBillDocStatus.Billed);
+            if (!anotherBilled)
+            {
+                var jc = await _db.JobCards.FirstOrDefaultAsync(j => j.Id == bill.JobCardId.Value);
+                if (jc is not null && jc.Status == JobCardStatus.Closed)
+                {
+                    jc.Status = JobCardStatus.InProgress;
+                    if (jc.ActualDeliveryAt.HasValue && jc.ClosedAt.HasValue && Math.Abs((jc.ActualDeliveryAt.Value - jc.ClosedAt.Value).TotalMinutes) < 1) jc.ActualDeliveryAt = null;
+                    jc.ClosedAt = null;
+                    jc.UpdatedAt = DateTime.UtcNow;
+
+                    // step the workflow stage back: close the open (invoice) stage row and re-enter the stage that came right before it
+                    var histories = await _db.JobCardStageHistories.Where(h => h.JobCardId == jc.Id).OrderByDescending(h => h.EnteredAt).ToListAsync();
+                    var open = histories.FirstOrDefault(h => h.ExitedAt == null);
+                    var current = open is null ? null : await _db.WorkflowStages.AsNoTracking().FirstOrDefaultAsync(s => s.Id == open.StageId);
+                    if (open is not null && current is not null && current.IsTerminal)
+                    {
+                        var previous = histories.FirstOrDefault(h => h.Id != open.Id && h.EnteredAt <= open.EnteredAt && h.StageId != open.StageId);
+                        if (previous is not null)
+                        {
+                            open.ExitedAt = DateTime.UtcNow;
+                            _db.JobCardStageHistories.Add(new JobCardStageHistory { JobCardId = jc.Id, StageId = previous.StageId, ChangedById = _currentUser.UserId, Notes = $"Reopened automatically: repair bill {bill.BillNumber} was deleted." });
+                            jc.CurrentStageId = previous.StageId;
+                        }
+                    }
+                    reopenedJc = jc;
+                }
+            }
+        }
+
         bill.IsDeleted = true;
         bill.UpdatedById = _currentUser.UserId;
         bill.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync();
         await _audit.LogAsync("RepairBillDoc.Delete", "RepairBillDoc", bill.Id.ToString(), new { bill.BillNumber });
+        if (reopenedJc is not null) await _audit.LogAsync("JobCard.ReopenOnBillDelete", "JobCard", reopenedJc.Id.ToString(), new { bill.BillNumber });
 
         return NoContent();
     }
