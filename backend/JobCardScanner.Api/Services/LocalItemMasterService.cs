@@ -52,7 +52,7 @@ public record ItemMasterAddedPart(string ItemCode, string? ItemName, string? Dlr
 public record ItemMasterChange(string ItemCode, string? ItemName, string Field, string? OldValue, string? NewValue);
 public record ItemMasterSyncResult(int Rows, double Seconds, DateTime SyncedAt,
     int AddedCount = 0, int ChangedPartCount = 0, int RemovedCount = 0, bool FirstSync = false,
-    IReadOnlyList<ItemMasterAddedPart>? Added = null, IReadOnlyList<ItemMasterChange>? Changes = null);
+    IReadOnlyList<ItemMasterAddedPart>? Added = null, IReadOnlyList<ItemMasterChange>? Changes = null, int ManualEditsKept = 0);
 
 public interface ILocalItemMasterService
 {
@@ -438,6 +438,28 @@ public class LocalItemMasterService : ILocalItemMasterService
                 foreach (var c in Columns) bulk.ColumnMappings.Add(c, c);
                 await bulk.WriteToServerAsync(reader, ct);
 
+                // 2026-12-23 (Item Master -> Edit): put back the fields an admin edited by hand (dbo.ItemMasterOverrides, one row per part, a value only for the fields that were edited). Done BEFORE the
+                // after-snapshot below, so the "updated parts" list shows only real BAPL changes to fields nobody edited. Skipped when the table has not been created yet.
+                var manualKept = 0;
+                await using (var ov = new SqlCommand(@"
+                    IF OBJECT_ID(N'dbo.ItemMasterOverrides', N'U') IS NULL SELECT 0 ELSE
+                    BEGIN
+                        UPDATE m SET
+                            m.[ItemName]    = COALESCE(o.[ItemName],    m.[ItemName]),
+                            m.[DisplayName] = COALESCE(o.[DisplayName], m.[DisplayName]),
+                            m.[HSNCode]     = COALESCE(o.[HsnCode],     m.[HSNCode]),
+                            m.[Dlr_Price]   = COALESCE(o.[DlrPrice],    m.[Dlr_Price]),
+                            m.[SGST]        = COALESCE(o.[Sgst],        m.[SGST]),
+                            m.[CGST]        = COALESCE(o.[Cgst],        m.[CGST]),
+                            m.[IGST]        = COALESCE(o.[Igst],        m.[IGST]),
+                            m.[Item_Type]   = COALESCE(o.[ItemType],    m.[Item_Type]),
+                            m.[Status]      = COALESCE(o.[Status],      m.[Status])
+                        FROM [dbo].[C_ItemMaster] m
+                        JOIN [dbo].[ItemMasterOverrides] o ON o.[ItemCode] = m.[ItemCode];
+                        SELECT @@ROWCOUNT;
+                    END", dst, tx) { CommandTimeout = 120 })
+                    manualKept = Convert.ToInt32(await ov.ExecuteScalarAsync(ct));
+
                 int rows;
                 await using (var count = new SqlCommand("SELECT COUNT(*) FROM [dbo].[C_ItemMaster]", dst, tx))
                     rows = Convert.ToInt32(await count.ExecuteScalarAsync(ct));
@@ -468,7 +490,7 @@ public class LocalItemMasterService : ILocalItemMasterService
                 await tx.CommitAsync(ct);
                 clock.Stop();
                 _logger.LogInformation("Item Master sync: copied {Rows} spare-part rows (ProductMainGroupId = {Grp}) from baplfinal's C_ItemMaster in {Seconds:F1}s.", rows, SpareMainGroupId, clock.Elapsed.TotalSeconds);
-                var res = new ItemMasterSyncResult(rows, Math.Round(clock.Elapsed.TotalSeconds, 1), DateTime.UtcNow, addedCount, changedParts, removed, firstSync, added, changes);
+                var res = new ItemMasterSyncResult(rows, Math.Round(clock.Elapsed.TotalSeconds, 1), DateTime.UtcNow, addedCount, changedParts, removed, firstSync, added, changes, manualKept);
                 LastResult = res;
                 return res;
             }
