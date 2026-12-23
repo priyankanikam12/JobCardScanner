@@ -265,6 +265,9 @@ export interface BaplItemMaster {
    * own uploaded Part Upload stock (PartUploads.BalQty) summed across every location, matched by
    * ItemCode = PartNo. Null means nothing has been uploaded for this part yet, not "0 in stock". */
   qty?: number | null
+  /** 2026-12-23: true when an admin edited this part by hand (Item Master -> Edit); editedFields names the edited fields. */
+  edited?: boolean
+  editedFields?: string | null
 }
 
 /// One search-as-you-type match for the chassis/registration-no. autocomplete - see

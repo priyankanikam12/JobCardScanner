@@ -1,5 +1,6 @@
 // web\src\pages\staff\ItemMasterPage.tsx
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { staffApi } from '../../api/client'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
 import type { BaplItemMaster } from '../../types'
@@ -30,13 +31,17 @@ import './BillPages.css'
  *
  * 2026-12-17: "+ Add Internal Item" (SystemAdmin only) opens a form with the C_ItemMaster fields and saves the
  * item to the internal table (POST /api/item-master/internal), which a BAPL sync never overwrites.
+ *
+ * 2026-12-23: "Edit" on every row (CorporateAdmin / SystemAdmin). The form lists the part's current values; on Save a confirmation step shows old -> new for ONLY the fields that changed, and
+ * on Confirm the part is saved in the DMS database (PUT /api/item-master/{code}). An edited field is remembered server-side and "Sync from BAPL" never overwrites it (every other field keeps
+ * following BAPL); the row shows an "Edited" badge.
  */
 
 interface SyncAdded { itemCode: string; itemName?: string | null; dlrPrice?: string | null; status?: string | null }
 interface SyncChange { itemCode: string; itemName?: string | null; field: string; oldValue?: string | null; newValue?: string | null }
 interface SyncDiff {
   rows: number; seconds: number; syncedAt?: string
-  addedCount: number; changedPartCount: number; removedCount: number; firstSync: boolean
+  addedCount: number; changedPartCount: number; removedCount: number; firstSync: boolean; manualEditsKept?: number
   added: SyncAdded[]; changes: SyncChange[]
 }
 
@@ -95,6 +100,69 @@ export function ItemMasterPage() {
   const [form, setForm] = useState(emptyForm)
   const setF = (k: keyof typeof emptyForm, v: string) => setForm((p) => ({ ...p, [k]: v }))
 
+  // 2026-12-23: Edit a part (CorporateAdmin / SystemAdmin)
+  const canEdit = canSync && can('update')
+  type EditForm = { itemName: string; displayName: string; hsnCode: string; dlrPrice: string; sgst: string; cgst: string; igst: string; itemType: string; status: string }
+  const [editItem, setEditItem] = useState<BaplItemMaster | null>(null)
+  const [editForm, setEditForm] = useState<EditForm | null>(null)
+  const [editConfirm, setEditConfirm] = useState(false)
+  const [editBusy, setEditBusy] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
+  const [editMsg, setEditMsg] = useState<string | null>(null)
+  const setE = (k: keyof EditForm, v: string) => setEditForm((p) => (p ? { ...p, [k]: v } : p))
+  const formOf = (it: BaplItemMaster): EditForm => ({
+    itemName: it.itemName ?? '', displayName: it.displayName ?? '', hsnCode: it.hsnCode ?? '',
+    dlrPrice: String(it.dlrPrice ?? 0), sgst: String(it.sgst ?? 0), cgst: String(it.cgst ?? 0), igst: String(it.igst ?? 0),
+    itemType: it.itemType ?? '', status: it.status === 'N' ? 'N' : 'Y',
+  })
+  const openEdit = (it: BaplItemMaster) => { setEditItem(it); setEditForm(formOf(it)); setEditConfirm(false); setEditError(null); setEditMsg(null) }
+  const closeEdit = () => { if (editBusy) return; setEditItem(null); setEditForm(null); setEditConfirm(false); setEditError(null) }
+  /** Old -> new for the fields the admin really changed (what the confirmation step lists). */
+  const editChanges = useMemo(() => {
+    if (!editItem || !editForm) return [] as { label: string; oldV: string; newV: string }[]
+    const o = formOf(editItem)
+    const num = (s: string) => Number(s.trim() === '' ? 0 : s)
+    const out: { label: string; oldV: string; newV: string }[] = []
+    const str = (label: string, a: string, b: string) => { if (a.trim() !== b.trim()) out.push({ label, oldV: a.trim() || '—', newV: b.trim() || '—' }) }
+    const nm = (label: string, a: string, b: string) => { if (num(a) !== num(b)) out.push({ label, oldV: String(num(a)), newV: String(num(b)) }) }
+    str('Item Name', o.itemName, editForm.itemName); str('Display Name', o.displayName, editForm.displayName); str('HSN Code', o.hsnCode, editForm.hsnCode)
+    nm('Dealer Price', o.dlrPrice, editForm.dlrPrice); nm('SGST %', o.sgst, editForm.sgst); nm('CGST %', o.cgst, editForm.cgst); nm('IGST %', o.igst, editForm.igst)
+    str('Type', o.itemType, editForm.itemType)
+    if (o.status !== editForm.status) out.push({ label: 'Status', oldV: o.status === 'N' ? 'Inactive' : 'Active', newV: editForm.status === 'N' ? 'Inactive' : 'Active' })
+    return out
+  }, [editItem, editForm]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** Step 1: validate and show the confirmation. Nothing is saved yet. */
+  const reviewEdit = () => {
+    if (!editForm) return
+    setEditError(null)
+    if (!editForm.itemName.trim()) { setEditError('Item Name is required.'); return }
+    const nums = [editForm.dlrPrice, editForm.sgst, editForm.cgst, editForm.igst].map((s) => (s.trim() === '' ? 0 : Number(s)))
+    if (nums.some((n) => Number.isNaN(n))) { setEditError('Dealer Price and GST % must be numbers.'); return }
+    if (nums[0] < 0) { setEditError('Dealer Price cannot be negative.'); return }
+    if (nums.slice(1).some((n) => n < 0 || n > 100)) { setEditError('SGST / CGST / IGST must be between 0 and 100.'); return }
+    if (editChanges.length === 0) { setEditError('Nothing was changed.'); return }
+    setEditConfirm(true)
+  }
+  /** Step 2: the admin confirmed - save to the DMS database. */
+  const saveEdit = () => {
+    if (!editItem || !editForm) return
+    const n = (s: string) => (s.trim() === '' ? 0 : Number(s))
+    setEditBusy(true); setEditError(null)
+    staffApi
+      .put<{ itemCode: string; changed: string[] }>(`/api/item-master/${encodeURIComponent(editItem.itemCode)}`, {
+        itemName: editForm.itemName.trim(), displayName: editForm.displayName.trim(), hsnCode: editForm.hsnCode.trim(),
+        dlrPrice: n(editForm.dlrPrice), sgst: n(editForm.sgst), cgst: n(editForm.cgst), igst: n(editForm.igst),
+        itemType: editForm.itemType.trim(), status: editForm.status, confirm: true,
+      })
+      .then((r) => {
+        setEditMsg(`Saved ${r.data.itemCode}: ${r.data.changed.join(', ')} updated. A BAPL sync will not overwrite ${r.data.changed.length > 1 ? 'these fields' : 'this field'}.`)
+        setEditItem(null); setEditForm(null); setEditConfirm(false)
+        search()
+      })
+      .catch((err) => { setEditConfirm(false); setEditError(err?.response?.data?.message ?? 'Could not save the change.') })
+      .finally(() => setEditBusy(false))
+  }
+
   // 2026-12-05: what the last sync added / changed
   const [diff, setDiff] = useState<SyncDiff | null>(null)
   const [diffTab, setDiffTab] = useState<'added' | 'changed'>('added')
@@ -139,7 +207,7 @@ export function ItemMasterPage() {
       .post<SyncDiff>('/api/item-master/sync', undefined, { timeout: 10 * 60 * 1000 })
       .then((r) => {
         setDiff(r.data); setDiffTab(r.data.addedCount > 0 ? 'added' : 'changed')
-        setSyncMsg(`Synced ${r.data.rows.toLocaleString('en-IN')} spare parts from BAPL in ${r.data.seconds}s.`)
+        setSyncMsg(`Synced ${r.data.rows.toLocaleString('en-IN')} spare parts from BAPL in ${r.data.seconds}s.${r.data.manualEditsKept ? ` ${r.data.manualEditsKept} part(s) kept the fields you edited by hand.` : ''}`)
         search()
         loadStatus()
       })
@@ -332,6 +400,7 @@ export function ItemMasterPage() {
         {internalMsg && <p className="muted" style={{ color: internalMsg.startsWith('Internal item added') ? '#15803d' : '#b91c1c' }}>{internalMsg}</p>}
         {syncing && <p className="muted">Copying the catalogue from BAPL - this can take up to a minute. Please keep this page open.</p>}
         {syncMsg && <p className="muted" style={{ color: '#15803d' }}>{syncMsg}</p>}
+        {editMsg && <p className="muted" style={{ color: '#15803d' }}>{editMsg}</p>}
         {syncError && <p className="muted" style={{ color: '#b91c1c' }}>{syncError}</p>}
         {canSync && diff && (
           <div style={{ margin: '10px 0', padding: 12, border: '1px solid #bae6fd', borderRadius: 12, background: '#f0f9ff' }}>
@@ -395,12 +464,13 @@ export function ItemMasterPage() {
               <th className="text-end">Qty</th>
               <th>Type</th>
               <th>Status</th>
+              {canEdit && <th>Action</th>}
             </tr>
           </thead>
           <tbody>
             {pageRows.map((it) => (
               <tr key={it.itemCode}>
-                <td>{it.itemCode}</td>
+                <td>{it.itemCode}{it.edited && <span className="badge badge-muted" style={{ marginLeft: 6 }} title={`Edited in DMS${it.editedFields ? `: ${it.editedFields}` : ''} - a BAPL sync keeps these fields`}>✎ Edited</span>}</td>
                 <td>{it.itemName ?? it.displayName ?? '—'}</td>
                 <td>{it.hsnCode ?? '—'}</td>
                 <td className="text-end">{fmtAmt(it.dlrPrice)}</td>
@@ -410,15 +480,16 @@ export function ItemMasterPage() {
                 <td className="text-end" title="This dealer's uploaded Part Upload stock, summed across every location - not a C_ItemMaster column. Blank means nothing uploaded yet, not 0 in stock.">{it.qty ?? '—'}</td>
                 <td>{it.itemType ?? '—'}</td>
                 <td>{statusCell(it)}</td>
+                {canEdit && <td><button className="btn btn-sm" onClick={() => openEdit(it)}>Edit</button></td>}
               </tr>
             ))}
             {items.length > 0 && filtered.length === 0 && !loading && (
-              <tr><td colSpan={10} className="muted" style={{ textAlign: 'center', padding: 16 }}>
+              <tr><td colSpan={canEdit ? 11 : 10} className="muted" style={{ textAlign: 'center', padding: 16 }}>
                 No items match the filters ({items.length.toLocaleString('en-IN')} loaded) - clear a filter to see more.
               </td></tr>
             )}
             {items.length === 0 && !loading && !error && (
-              <tr><td colSpan={10} className="muted" style={{ textAlign: 'center', padding: 16 }}>
+              <tr><td colSpan={canEdit ? 11 : 10} className="muted" style={{ textAlign: 'center', padding: 16 }}>
                 {neverSynced ? 'Nothing to show yet - the Item Master has not been synced from BAPL.' : `No items found${q ? ` matching "${q}"` : ''}.`}
               </td></tr>
             )}
@@ -426,6 +497,68 @@ export function ItemMasterPage() {
         </table>
         <Pagination page={page} pageCount={pageCount} total={total} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} />
       </div>
+
+      {editItem && editForm && createPortal(
+        <div role="presentation" onClick={closeEdit}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.55)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: 16, overflowY: 'auto' }}>
+          <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: 720, margin: 'auto', background: 'var(--surface, #fff)', borderRadius: 14, boxShadow: '0 20px 50px rgba(15,23,42,0.25)', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 20px', background: 'linear-gradient(135deg, var(--primary, #2563eb), var(--primary-dark, #1d4ed8))', color: '#fff' }}>
+              <h3 style={{ margin: 0, color: '#fff' }}>{editConfirm ? 'Confirm changes' : 'Edit Item'} - {editItem.itemCode}</h3>
+              <button type="button" onClick={closeEdit} aria-label="Close" style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: 8, width: 28, height: 28, cursor: 'pointer' }}>✕</button>
+            </div>
+            <div style={{ padding: 20 }}>
+              {!editConfirm ? (
+                <>
+                  <p className="muted" style={{ marginTop: 0 }}>Changes are saved in the DMS database. A field you change here is <strong>not overwritten</strong> by "Sync from BAPL"; fields you leave alone keep updating from BAPL.</p>
+                  <div className="form-row">
+                    <div className="field"><label>Item Code</label><input value={editItem.itemCode} disabled /></div>
+                    <div className="field"><label>Item Name *</label><input value={editForm.itemName} maxLength={300} onChange={(e) => setE('itemName', e.target.value)} /></div>
+                    <div className="field"><label>Display Name</label><input value={editForm.displayName} maxLength={300} onChange={(e) => setE('displayName', e.target.value)} /></div>
+                  </div>
+                  <div className="form-row">
+                    <div className="field"><label>HSN Code</label><input value={editForm.hsnCode} maxLength={30} onChange={(e) => setE('hsnCode', e.target.value)} /></div>
+                    <div className="field"><label>Dealer Price</label><input type="number" min="0" step="0.01" value={editForm.dlrPrice} onChange={(e) => setE('dlrPrice', e.target.value)} /></div>
+                    <div className="field"><label>Type</label><input value={editForm.itemType} maxLength={100} onChange={(e) => setE('itemType', e.target.value)} /></div>
+                    <div className="field"><label>Status</label>
+                      <select value={editForm.status} onChange={(e) => setE('status', e.target.value)}><option value="Y">Active</option><option value="N">Inactive</option></select>
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    <div className="field"><label>SGST %</label><input type="number" min="0" max="100" step="0.01" value={editForm.sgst} onChange={(e) => setE('sgst', e.target.value)} /></div>
+                    <div className="field"><label>CGST %</label><input type="number" min="0" max="100" step="0.01" value={editForm.cgst} onChange={(e) => setE('cgst', e.target.value)} /></div>
+                    <div className="field"><label>IGST %</label><input type="number" min="0" max="100" step="0.01" value={editForm.igst} onChange={(e) => setE('igst', e.target.value)} /></div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p style={{ marginTop: 0 }}>Save these changes to <strong>{editItem.itemCode}</strong> in the DMS database?</p>
+                  <table>
+                    <thead><tr><th>Field</th><th>Old value</th><th>New value</th></tr></thead>
+                    <tbody>{editChanges.map((c) => <tr key={c.label}><td>{c.label}</td><td>{c.oldV}</td><td><strong>{c.newV}</strong></td></tr>)}</tbody>
+                  </table>
+                  <p className="muted">These fields will stay as saved here when "Sync from BAPL" runs. The part is also sent to Zoho as an item update.</p>
+                </>
+              )}
+              {editError && <p role="alert" style={{ color: '#b91c1c', fontWeight: 600 }}>{editError}</p>}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 12 }}>
+                {!editConfirm ? (
+                  <>
+                    <button className="btn" onClick={closeEdit}>Cancel</button>
+                    <button className="btn btn-primary" onClick={reviewEdit}>Review &amp; Save</button>
+                  </>
+                ) : (
+                  <>
+                    <button className="btn" onClick={() => setEditConfirm(false)} disabled={editBusy}>← Back</button>
+                    <button className="btn btn-primary" onClick={saveEdit} disabled={editBusy}>{editBusy ? 'Saving…' : 'Confirm & Save'}</button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   )
 }

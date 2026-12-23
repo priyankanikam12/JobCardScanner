@@ -1,8 +1,10 @@
+using System.Data;
 using JobCardScanner.Api.Auth;
 using JobCardScanner.Api.Data;
 using JobCardScanner.Api.Models;
 using JobCardScanner.Api.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -109,8 +111,27 @@ public class ItemMasterController : ControllerBase
                     qtyByCode[u.PartNo] = (qtyByCode.TryGetValue(u.PartNo, out var existing) ? existing : 0m) + u.BalQty.Value;
         }
 
+        // 2026-12-23: parts edited by hand (dbo.ItemMasterOverrides) are flagged so the page can show an "Edited" badge. Best-effort - a missing table just means none.
+        var editedFields = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var exists = await _db.Database.SqlQueryRaw<int>("SELECT CASE WHEN OBJECT_ID(N'dbo.ItemMasterOverrides', N'U') IS NULL THEN 0 ELSE 1 END AS [Value]").SingleAsync(HttpContext.RequestAborted);
+            if (exists == 1)
+            {
+                var rows = await _db.Database.SqlQueryRaw<ItemOverrideInfo>(@"SELECT [ItemCode] AS ItemCode, CONCAT_WS(', ',
+                        CASE WHEN [ItemName] IS NOT NULL THEN 'Item Name' END, CASE WHEN [DisplayName] IS NOT NULL THEN 'Display Name' END, CASE WHEN [HsnCode] IS NOT NULL THEN 'HSN' END,
+                        CASE WHEN [DlrPrice] IS NOT NULL THEN 'Dealer Price' END, CASE WHEN [Sgst] IS NOT NULL THEN 'SGST' END, CASE WHEN [Cgst] IS NOT NULL THEN 'CGST' END,
+                        CASE WHEN [Igst] IS NOT NULL THEN 'IGST' END, CASE WHEN [ItemType] IS NOT NULL THEN 'Type' END, CASE WHEN [Status] IS NOT NULL THEN 'Status' END) AS Fields
+                    FROM [dbo].[ItemMasterOverrides]").ToListAsync(HttpContext.RequestAborted);
+                foreach (var r in rows) editedFields[r.ItemCode] = r.Fields;
+            }
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "Could not read dbo.ItemMasterOverrides."); }
+
         return Ok(items.Select(i => new
         {
+            edited = editedFields.ContainsKey(i.ItemCode),
+            editedFields = editedFields.TryGetValue(i.ItemCode, out var ef) ? ef : null,
             itemCode = i.ItemCode,
             itemName = i.ItemName,
             displayName = i.DisplayName,
@@ -195,6 +216,119 @@ public class ItemMasterController : ControllerBase
         return Ok(new { itemCode = code, itemName = name });
     }
 
+    /// <summary>
+    /// PUT /api/item-master/{itemCode} - 2026-12-23 ("add Edit for SystemAdmin and CorporateAdmin; a field edited here must not be changed by the BAPL sync; ask for confirmation"):
+    /// edits one part in JobCardScannerDb. Only the fields whose value actually changed are written: they are saved on the part's own dbo.C_ItemMaster row AND remembered in
+    /// dbo.ItemMasterOverrides (a value only for those fields), which "Sync from BAPL" re-applies after every copy - so an edited field is never overwritten, while every field
+    /// that was NOT edited keeps following BAPL. A part added as an internal item is edited in place (a sync never touches it). The body must carry confirm = true (the page asks first).
+    /// The part is also queued for Zoho as an item update (best-effort). 400 bad input / nothing changed, 404 unknown part, 409 when the overrides table has not been created yet.
+    /// </summary>
+    [HttpPut("{itemCode}")]
+    [Authorize(Policy = Policies.CorporateAdminUp)]
+    public async Task<IActionResult> Edit(string itemCode, [FromBody] EditItemRequest req)
+    {
+        if (_currentUser.Role is not (StaffRole.CorporateAdmin or StaffRole.SystemAdmin)) return Forbid();
+        if (req.Confirm != true) return BadRequest(new { message = "Please confirm the change before it is saved." });
+        var ct = HttpContext.RequestAborted;
+
+        var code = (itemCode ?? "").Trim();
+        var name = (req.ItemName ?? "").Trim();
+        var display = (req.DisplayName ?? "").Trim();
+        var hsn = (req.HsnCode ?? "").Trim();
+        var type = (req.ItemType ?? "").Trim();
+        var status = string.Equals(req.Status?.Trim(), "N", StringComparison.OrdinalIgnoreCase) ? "N" : "Y";
+        if (code.Length == 0) return BadRequest(new { message = "Item Code is required." });
+        if (name.Length == 0) return BadRequest(new { message = "Item Name is required." });
+        if (name.Length > 300 || display.Length > 300) return BadRequest(new { message = "Item Name / Display Name can be at most 300 characters." });
+        if (hsn.Length > 30) return BadRequest(new { message = "HSN Code can be at most 30 characters." });
+        if (type.Length > 100) return BadRequest(new { message = "Type can be at most 100 characters." });
+        if (req.DlrPrice < 0) return BadRequest(new { message = "Dealer Price cannot be negative." });
+        if (req.Sgst is < 0 or > 100 || req.Cgst is < 0 or > 100 || req.Igst is < 0 or > 100)
+            return BadRequest(new { message = "SGST / CGST / IGST must be between 0 and 100." });
+
+        // The part as stored now: an internal item, or a row of the synced C_ItemMaster copy.
+        var internalRow = await _db.InternalItemMasters.FirstOrDefaultAsync(x => x.ItemCode == code, ct);
+        string curName, curDisplay, curHsn, curType, curStatus; decimal curPrice, curSgst, curCgst, curIgst; string storedCode = code;
+        if (internalRow is not null)
+        {
+            (curName, curDisplay, curHsn, curType, curStatus) = (internalRow.ItemName.Trim(), (internalRow.DisplayName ?? "").Trim(), (internalRow.HsnCode ?? "").Trim(), (internalRow.ItemType ?? "").Trim(), (internalRow.Status ?? "Y").Trim());
+            (curPrice, curSgst, curCgst, curIgst) = (internalRow.DlrPrice, internalRow.Sgst, internalRow.Cgst, internalRow.Igst);
+        }
+        else
+        {
+            IReadOnlyDictionary<string, LocalItemMasterRow>? found;
+            try { found = await _localItemMaster.GetByCodesAsync(new[] { code }, ct); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Could not read C_ItemMaster for edit of {Code}", code); return StatusCode(502, new { message = "Could not read the Item Master." }); }
+            if (found is null || !found.TryGetValue(code, out var row)) return NotFound(new { message = $"Item Code {code} was not found in the Item Master." });
+            storedCode = row.ItemCode;
+            (curName, curDisplay, curHsn, curType) = ((row.ItemName ?? "").Trim(), (row.DisplayName ?? "").Trim(), (row.HsnCode ?? "").Trim(), (row.ItemType ?? "").Trim());
+            curStatus = string.IsNullOrWhiteSpace(row.Status) ? "Y" : row.Status.Trim().ToUpperInvariant();
+            (curPrice, curSgst, curCgst, curIgst) = (row.DlrPrice, row.Sgst, row.Cgst, row.Igst);
+        }
+
+        // Which fields really changed: label, C_ItemMaster column, overrides column, new value, SQL type.
+        var changed = new List<(string Label, string Col, string OvCol, object Val, SqlDbType Type, int Size)>();
+        if (!string.Equals(curName, name, StringComparison.Ordinal)) changed.Add(("Item Name", "ItemName", "ItemName", name, SqlDbType.NVarChar, 300));
+        if (!string.Equals(curDisplay, display, StringComparison.Ordinal)) changed.Add(("Display Name", "DisplayName", "DisplayName", display, SqlDbType.NVarChar, 300));
+        if (!string.Equals(curHsn, hsn, StringComparison.Ordinal)) changed.Add(("HSN", "HSNCode", "HsnCode", hsn, SqlDbType.NVarChar, 30));
+        if (curPrice != req.DlrPrice) changed.Add(("Dealer Price", "Dlr_Price", "DlrPrice", req.DlrPrice, SqlDbType.Decimal, 0));
+        if (curSgst != req.Sgst) changed.Add(("SGST", "SGST", "Sgst", req.Sgst, SqlDbType.Decimal, 0));
+        if (curCgst != req.Cgst) changed.Add(("CGST", "CGST", "Cgst", req.Cgst, SqlDbType.Decimal, 0));
+        if (curIgst != req.Igst) changed.Add(("IGST", "IGST", "Igst", req.Igst, SqlDbType.Decimal, 0));
+        if (!string.Equals(curType, type, StringComparison.Ordinal)) changed.Add(("Type", "Item_Type", "ItemType", type, SqlDbType.NVarChar, 100));
+        if (!string.Equals(curStatus, status, StringComparison.Ordinal)) changed.Add(("Status", "Status", "Status", status, SqlDbType.VarChar, 1));
+        if (changed.Count == 0) return BadRequest(new { message = "Nothing was changed." });
+
+        var by = _currentUser.Email ?? _currentUser.UserName ?? "unknown";
+        if (internalRow is not null)
+        {
+            internalRow.ItemName = name; internalRow.DisplayName = display.Length == 0 ? name : display; internalRow.HsnCode = hsn.Length == 0 ? null : hsn;
+            internalRow.DlrPrice = req.DlrPrice; internalRow.Sgst = req.Sgst; internalRow.Cgst = req.Cgst; internalRow.Igst = req.Igst;
+            internalRow.ItemType = type.Length == 0 ? null : type; internalRow.Status = status;
+            await _db.SaveChangesAsync(ct);
+        }
+        else
+        {
+            var ps = new List<object> { new SqlParameter("@code", SqlDbType.NVarChar, 60) { Value = storedCode }, new SqlParameter("@by", SqlDbType.NVarChar, 200) { Value = by } };
+            for (var i = 0; i < changed.Count; i++)
+            {
+                var c = changed[i];
+                var prm = new SqlParameter($"@p{i}", c.Type) { Value = c.Val };
+                if (c.Type == SqlDbType.Decimal) { prm.Precision = 18; prm.Scale = 4; } else prm.Size = c.Size;
+                ps.Add(prm);
+            }
+            var setOv = string.Join(", ", changed.Select((c, i) => $"[{c.OvCol}] = @p{i}"));
+            var insCols = string.Join(", ", changed.Select(c => $"[{c.OvCol}]"));
+            var insVals = string.Join(", ", changed.Select((_, i) => $"@p{i}"));
+            var setMain = string.Join(", ", changed.Select((c, i) => $"[{c.Col}] = @p{i}"));
+            var sql = $@"
+                UPDATE [dbo].[ItemMasterOverrides] SET {setOv}, [EditedBy] = @by, [EditedAt] = SYSUTCDATETIME() WHERE [ItemCode] = @code;
+                IF @@ROWCOUNT = 0 INSERT INTO [dbo].[ItemMasterOverrides] ([ItemCode], {insCols}, [EditedBy], [EditedAt]) VALUES (@code, {insVals}, @by, SYSUTCDATETIME());
+                UPDATE [dbo].[C_ItemMaster] SET {setMain}, [ModifiedOn] = GETUTCDATE() WHERE [ItemCode] = @code;";
+            try
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync(ct);
+                await _db.Database.ExecuteSqlRawAsync(sql, ps.ToArray());
+                await tx.CommitAsync(ct);
+            }
+            catch (Exception ex) when (ex.GetBaseException() is SqlException { Number: 208 })
+            {
+                return Conflict(new { message = "The edit table has not been created yet - run sql/2026-12-23_item_master_overrides.sql on JobCardScannerDb, then try again." });
+            }
+        }
+
+        // Tell Zoho about the change (an item update). Best-effort: a problem here never fails the edit.
+        try
+        {
+            ZohoPushStore.Configure(HttpContext.RequestServices.GetRequiredService<IConfiguration>());
+            await ZohoPushStore.EnqueueItemsAsync(_db, DateTime.UtcNow.AddMinutes(-1), ct, new[] { storedCode });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning(ex, "Zoho push: could not queue the edited item {Code}.", storedCode); }
+
+        _logger.LogInformation("Item Master edit: {Code} by {By} - {Fields}", storedCode, by, string.Join(", ", changed.Select(c => c.Label)));
+        return Ok(new { itemCode = storedCode, changed = changed.Select(c => c.Label).ToArray(), keptOnSync = internalRow is null });
+    }
+
     /// <summary>GET /api/item-master/last-sync - what the latest sync (since the API last started) added / changed, or 204 when none yet.</summary>
     [HttpGet("last-sync")]
     [Authorize(Policy = Policies.CorporateAdminUp)]
@@ -231,7 +365,7 @@ public class ItemMasterController : ControllerBase
             return Ok(new
             {
                 rows = result.Rows, seconds = result.Seconds, syncedAt = result.SyncedAt,
-                addedCount = result.AddedCount, changedPartCount = result.ChangedPartCount, removedCount = result.RemovedCount, firstSync = result.FirstSync,
+                addedCount = result.AddedCount, changedPartCount = result.ChangedPartCount, removedCount = result.RemovedCount, firstSync = result.FirstSync, manualEditsKept = result.ManualEditsKept,
                 added = result.Added ?? Array.Empty<ItemMasterAddedPart>(), changes = result.Changes ?? Array.Empty<ItemMasterChange>(),
             });
         }
@@ -277,6 +411,28 @@ public class ItemMasterController : ControllerBase
         var byCode = await _baplDealer.GetItemMasterByCodesAsync(codeList, HttpContext.RequestAborted);
         return Ok(byCode.Values);
     }
+}
+
+/// <summary>Body of PUT /api/item-master/{itemCode}. Every field is sent (the page pre-fills the current values); only the ones that differ are saved. Confirm must be true.</summary>
+public class EditItemRequest
+{
+    public string? ItemName { get; set; }
+    public string? DisplayName { get; set; }
+    public string? HsnCode { get; set; }
+    public decimal DlrPrice { get; set; }
+    public decimal Sgst { get; set; }
+    public decimal Cgst { get; set; }
+    public decimal Igst { get; set; }
+    public string? ItemType { get; set; }
+    public string? Status { get; set; }
+    public bool? Confirm { get; set; }
+}
+
+/// <summary>One row of the "which fields were edited by hand" query used by the Item Master list.</summary>
+public class ItemOverrideInfo
+{
+    public string ItemCode { get; set; } = "";
+    public string? Fields { get; set; }
 }
 
 /// <summary>Body of POST /api/item-master/internal. Only ItemCode and ItemName are required.</summary>
