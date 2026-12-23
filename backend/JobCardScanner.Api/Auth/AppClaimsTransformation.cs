@@ -39,7 +39,23 @@ public class AppClaimsTransformation : IClaimsTransformation
         // transformation for genuine staff sign-ins. Instead: the customer-portal JWT carries
         // only sub/customer_id/mobile/jti (see Auth/CustomerTokenService.cs) and never an
         // email/UPN claim, so an email-claim lookup is naturally a no-op for customer tokens.
-        if (identity.HasClaim(c => c.Type == "app_role")) return principal; // already transformed
+        if (identity.HasClaim(c => c.Type == "app_role"))
+        {
+            // 2026-12-23 ("after I edit an employee the locations do not update for that user"): a local (Dealer / Workshop) login carries its Work Area inside the signed token it got at sign-in, so a
+            // Work Area changed on the Employees page only took effect at that person's NEXT sign-in. The Work Area is now re-read from the Users table on every request, so an edit applies to a
+            // signed-in user at once. (Azure AD logins already did this - they are rebuilt from the table below on every request.) Role / dealer changes still need a new sign-in.
+            var uidText = identity.FindFirst("app_user_id")?.Value;
+            if (Guid.TryParse(uidText, out var signedInUserId))
+            {
+                var fresh = await _db.Users.AsNoTracking().Where(u => u.Id == signedInUserId).Select(u => new { u.WorkLocationCodes }).FirstOrDefaultAsync();
+                if (fresh is not null)
+                {
+                    foreach (var old in identity.FindAll("app_work_locations").ToList()) identity.RemoveClaim(old);
+                    if (!string.IsNullOrWhiteSpace(fresh.WorkLocationCodes)) identity.AddClaim(new Claim("app_work_locations", fresh.WorkLocationCodes));
+                }
+            }
+            return principal; // already transformed
+        }
         if (identity.HasClaim(c => c.Type == "customer_id")) return principal; // customer-portal token, not staff
 
         // Try every claim name Azure AD might use for the sign-in email/UPN. Which one(s)

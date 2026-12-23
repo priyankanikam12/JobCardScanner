@@ -1,5 +1,6 @@
 // web\src\pages\staff\EmployeesPage.tsx
 import { Fragment, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { staffApi } from '../../api/client'
 import { useStaffAuth } from '../../auth/StaffAuthContext'
 import { SortTh, StatusBadge, TablePager, TableSearch, useTableView, type Column } from '../../components/TableControls'
@@ -305,7 +306,18 @@ export function EmployeesPage() {
     // Area's LocCodes are what actually gate their access, not this field), while editing an
     // EXISTING employee round-trips whatever dealerId that row already had rather than clearing it.
     // (The Dealer picker in Work Area only chooses which dealer's locations to LIST - it does not set this.)
-    const dealerIdToSend = isCorporateOrSystem ? (employeeForm.dealerId || null) : profile!.dealerId
+    let dealerIdToSend = isCorporateOrSystem ? (employeeForm.dealerId || null) : profile!.dealerId
+    // 2026-12-23 ("I changed the location but the Dealer still shows the old one"): the Dealer column is the employee's own dealer, it is not derived from Work Area, so moving someone to another
+    // dealer's workshop left them on the old dealer. Now, when a Corporate / System Admin saves an EXISTING employee whose ticked locations all belong to ONE dealer (read from the dealer code in
+    // each location code, CUS0347W3 -> CUS0347) and that dealer differs from the saved one, the employee is moved to that dealer too. Mixed-dealer ticks leave the dealer unchanged.
+    if (isCorporateOrSystem && employeeForm.id && employeeForm.workLocationCodes.length > 0) {
+      const prefixes = new Set(employeeForm.workLocationCodes.map((c) => c.replace(/W\d+$/i, '').toUpperCase()))
+      if (prefixes.size === 1) {
+        const [prefix] = Array.from(prefixes)
+        const match = workDealers.find((d) => (d.baplDmsDealerCode ?? '').toUpperCase() === prefix)
+        if (match && match.id !== dealerIdToSend) dealerIdToSend = match.id
+      }
+    }
 
     setEmployeeBusy(true)
     try {
@@ -508,13 +520,15 @@ export function EmployeesPage() {
 
       {/* 2026-10-03 ("then open this atrractive page", matching TechnicianEmployeesPage.tsx) - the
           same Add/Edit form, now inside a styled modal instead of an always-visible inline card. */}
-      {showModal && (
+      {/* 2026-12-23 ("the Edit Employee screen is not shown properly"): the modal is now drawn straight into <body> (createPortal). Inside this page it sat in a card that scrolls/clips its content, so
+          the fixed overlay was cut to that card - header and the bottom of the form (Work Area, error text, Save) were out of sight. */}
+      {showModal && createPortal(
         <div
           role="presentation"
           onClick={closeModal}
           style={{
             position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.45)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16,
             overflowY: 'auto',
           }}
         >
@@ -688,16 +702,20 @@ export function EmployeesPage() {
                 </div>
               </div>
 
-              {employeeError && <p className="muted" style={{ color: '#b91c1c' }}>{employeeError}</p>}
+              {/* 2026-12-23: error + Cancel/Save stay pinned at the bottom of the dialog, so a refused save (for example "Inactive location(s) cannot be assigned") is always seen, not hidden below the fold. */}
+              <div style={{ position: 'sticky', bottom: 0, background: 'var(--surface, #fff)', borderTop: '1px solid var(--border, #e5e7eb)', padding: '12px 0 4px', marginTop: 8, zIndex: 1 }}>
+              {employeeError && <p style={{ color: '#b91c1c', margin: '0 0 8px', fontWeight: 600 }} role="alert">{employeeError}</p>}
               <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
                 <button className="btn btn-sm" onClick={closeModal} disabled={employeeBusy}>Cancel</button>
                 <button className="btn btn-primary" disabled={employeeBusy} onClick={saveEmployee}>
                   {employeeBusy ? 'Saving…' : employeeForm.id ? 'Save Changes' : 'Save'}
                 </button>
               </div>
+              </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   )
