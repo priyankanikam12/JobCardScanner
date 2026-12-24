@@ -849,34 +849,44 @@ public class RepairBillDocsController : ControllerBase
         // the invoice stage (history row added, so the Workflow Timeline shows the reopening). ActualDeliveryAt is cleared only when it was stamped together with ClosedAt (within a minute) -
         // a delivery date recorded earlier on its own is kept. A deleted Proforma bill never closed the job card, so it changes nothing.
         JobCard? reopenedJc = null;
-        if (bill.Status == RepairBillDocStatus.Billed && bill.JobCardId is not null)
+        // 24.12.2026 (JC/347/26-27/0015: "MT and RB deleted but the stage stayed at Ready for Delivery"): the step back to Estimate Created now runs for ANY deleted bill (Proforma too, not only
+        // Billed) once the job card has NO other live bill left (not deleted, not Cancelled). Reopening a Closed job card still needs the deleted bill to have been the last Billed one.
+        if (bill.JobCardId is not null)
         {
             var anotherBilled = await _db.RepairBillDocs.AnyAsync(r => r.JobCardId == bill.JobCardId && r.Id != bill.Id && !r.IsDeleted && r.Status == RepairBillDocStatus.Billed);
-            if (!anotherBilled)
+            var anotherLive = await _db.RepairBillDocs.AnyAsync(r => r.JobCardId == bill.JobCardId && r.Id != bill.Id && !r.IsDeleted && r.Status != RepairBillDocStatus.Cancelled);
+            if (!anotherLive || (bill.Status == RepairBillDocStatus.Billed && !anotherBilled))
             {
                 var jc = await _db.JobCards.FirstOrDefaultAsync(j => j.Id == bill.JobCardId.Value);
-                if (jc is not null && jc.Status == JobCardStatus.Closed)
+                if (jc is not null)
                 {
-                    jc.Status = JobCardStatus.InProgress;
-                    if (jc.ActualDeliveryAt.HasValue && jc.ClosedAt.HasValue && Math.Abs((jc.ActualDeliveryAt.Value - jc.ClosedAt.Value).TotalMinutes) < 1) jc.ActualDeliveryAt = null;
-                    jc.ClosedAt = null;
-                    jc.UpdatedAt = DateTime.UtcNow;
-
-                    // step the workflow stage back: close the open (invoice) stage row and re-enter the stage that came right before it
-                    var histories = await _db.JobCardStageHistories.Where(h => h.JobCardId == jc.Id).OrderByDescending(h => h.EnteredAt).ToListAsync();
-                    var open = histories.FirstOrDefault(h => h.ExitedAt == null);
-                    var current = open is null ? null : await _db.WorkflowStages.AsNoTracking().FirstOrDefaultAsync(s => s.Id == open.StageId);
-                    if (open is not null && current is not null && current.IsTerminal)
+                    if (bill.Status == RepairBillDocStatus.Billed && !anotherBilled && jc.Status == JobCardStatus.Closed)
                     {
-                        var previous = histories.FirstOrDefault(h => h.Id != open.Id && h.EnteredAt <= open.EnteredAt && h.StageId != open.StageId);
-                        if (previous is not null)
-                        {
-                            open.ExitedAt = DateTime.UtcNow;
-                            _db.JobCardStageHistories.Add(new JobCardStageHistory { JobCardId = jc.Id, StageId = previous.StageId, ChangedById = _currentUser.UserId, Notes = $"Reopened automatically: repair bill {bill.BillNumber} was deleted." });
-                            jc.CurrentStageId = previous.StageId;
-                        }
+                        jc.Status = JobCardStatus.InProgress;
+                        if (jc.ActualDeliveryAt.HasValue && jc.ClosedAt.HasValue && Math.Abs((jc.ActualDeliveryAt.Value - jc.ClosedAt.Value).TotalMinutes) < 1) jc.ActualDeliveryAt = null;
+                        jc.ClosedAt = null;
+                        jc.UpdatedAt = DateTime.UtcNow;
+                        reopenedJc = jc;
                     }
-                    reopenedJc = jc;
+
+                    // 2026-12-24 ("after I delete the repair bill it must go back to the Estimate Created step; Repair Completed must not show as done"): the job card goes back to the
+                    // "Estimate Created" stage (the dealer's own stage when it has one, else the global one) whenever it is currently AHEAD of it - Repair Completed, Invoice Generated or Ready for
+                    // Delivery - so those steps are no longer ticked on the Workflow Timeline and "Mark Repair Completed" works again. The open stage row is closed and a history row is added
+                    // (visible in the stage table). A card that is already at or before Estimate Created is left alone. Replaces the 2026-12-22 "one stage back", which only left Invoice Generated.
+                    var estCandidates = await _db.WorkflowStages.AsNoTracking()
+                        .Where(s => s.StageKey == "estimate_created" && (s.DealerId == null || s.DealerId == jc.DealerId) && s.Active).ToListAsync();
+                    var estimate = estCandidates.OrderByDescending(s => s.DealerId.HasValue).FirstOrDefault();
+                    var currentSeq = jc.CurrentStageId is null ? -1
+                        : await _db.WorkflowStages.AsNoTracking().Where(s => s.Id == jc.CurrentStageId).Select(s => (int?)s.Seq).FirstOrDefaultAsync() ?? -1;
+                    if (estimate is not null && currentSeq > estimate.Seq)
+                    {
+                        var openRows = await _db.JobCardStageHistories.Where(h => h.JobCardId == jc.Id && h.ExitedAt == null).ToListAsync();
+                        foreach (var o in openRows) o.ExitedAt = DateTime.UtcNow;
+                        _db.JobCardStageHistories.Add(new JobCardStageHistory { JobCardId = jc.Id, StageId = estimate.Id, ChangedById = _currentUser.UserId, Notes = $"Moved back automatically: repair bill {bill.BillNumber} was deleted." });
+                        jc.CurrentStageId = estimate.Id;
+                        jc.UpdatedAt = DateTime.UtcNow;
+                        reopenedJc = jc;
+                    }
                 }
             }
         }
